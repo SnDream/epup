@@ -457,4 +457,16 @@ class ImagePreparationTest {
         assertEquals(Ink.BLACK, prepare(ImageAdjustments()).pixels.first())
         assertEquals(Ink.WHITE, prepare(ImageAdjustments(brightness = 20)).pixels.first())
     }
+
+    @Test fun horizontalMirrorReflectsTheCropRegionWithinTheSource() {
+        val region = CropRegion.centered(12, 6, 0.75)
+        val mirrored = region.mirroredHorizontally(12)
+        assertEquals(region.side, mirrored.side, 0.0)
+        assertEquals(region.width, mirrored.width, 0.0)
+        assertEquals(region.height, mirrored.height, 0.0)
+        assertEquals(region.top, mirrored.top, 0.0)
+        assertEquals(region.aspect, mirrored.aspect, 0.0)
+        assertEquals(12.0 - region.left - region.width, mirrored.left, 0.0)
+        assertEquals(region, mirrored.mirroredHorizontally(12))
+    }
 }

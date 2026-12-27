@@ -38,6 +38,8 @@ internal data class CropRegion private constructor(
         height: Int,
     ) = bounded(left + dx, top + dy, side, aspect, width, height)
 
+    fun mirroredHorizontally(sourceWidth: Int): CropRegion = copy(left = sourceWidth - left - width)
+
     fun zoom(
         factor: Double,
         focusX: Double,

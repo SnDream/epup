@@ -9,6 +9,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.graphics.Typeface
 import android.net.Uri
 import android.nfc.NfcAdapter
@@ -1039,6 +1040,44 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun rotatedSource(
+        clockwise: Boolean = false,
+        mirror: Boolean = false,
+    ): Bitmap {
+        val photo = checkNotNull(source)
+        val matrix = Matrix()
+        if (mirror) matrix.postScale(-1f, 1f)
+        if (clockwise) matrix.postRotate(90f)
+        return Bitmap.createBitmap(photo, 0, 0, photo.width, photo.height, matrix, false)
+    }
+
+    private fun rotateSourceClockwise() {
+        if (working || source == null) return
+        val old = checkNotNull(source)
+        val rotated = rotatedSource(clockwise = true)
+        source = rotated
+        old.recycle()
+        crop = null
+        val aspect = keychain?.profile?.aspect ?: 1.0
+        cropDraft = CropRegion.fit(rotated.width, rotated.height, aspect)
+        prepareImage(requestedResize = Resize.ADJUST, requestedCrop = cropDraft)
+    }
+
+    private fun mirrorSourceHorizontally() {
+        if (working || source == null) return
+        val old = checkNotNull(source)
+        val oldWidth = old.width
+        val mirrored = rotatedSource(mirror = true)
+        source = mirrored
+        old.recycle()
+        val adjusted =
+            cropDraft?.mirroredHorizontally(oldWidth)
+                ?: CropRegion.fit(mirrored.width, mirrored.height, keychain?.profile?.aspect ?: 1.0)
+        cropDraft = adjusted
+        crop = crop?.mirroredHorizontally(oldWidth)
+        prepareImage(requestedResize = Resize.ADJUST, requestedCrop = adjusted)
+    }
+
     private fun renderCrop() {
         val photo = source ?: return
         val zoom =
@@ -1076,6 +1115,27 @@ class MainActivity : Activity() {
         val preferredHeight = if (portrait) maxOf(viewportWidth, (viewportWidth / targetAspect).roundToInt()) else viewportWidth
         val viewportHeight = minOf(preferredHeight, available.screenHeightDp / 2, if (portrait) 480 else 320).coerceAtLeast(120)
         content.addView(viewport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(viewportHeight)))
+        content.addView(
+            LinearLayout(this).apply {
+                val transforms =
+                    listOf(
+                        "Rotate 90° clockwise" to ::rotateSourceClockwise,
+                        "Mirror horizontally" to ::mirrorSourceHorizontally,
+                    )
+                for ((label, action) in transforms) {
+                    addView(
+                        Button(this@MainActivity).apply {
+                            text = label
+                            isAllCaps = false
+                            isEnabled = !working
+                            minimumHeight = dp(48)
+                            setOnClickListener { action() }
+                        },
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                    )
+                }
+            },
+        )
         label("Drag to move · Pinch to zoom").gravity = Gravity.CENTER
         label("Zoom").labelFor = zoom.id
         content.addView(zoom, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
