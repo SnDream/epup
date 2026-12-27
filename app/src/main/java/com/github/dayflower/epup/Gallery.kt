@@ -8,7 +8,7 @@ import java.io.InputStream
 import java.util.Properties
 import java.util.UUID
 
-internal fun PreparedImage.bitmap(): Bitmap = Bitmap.createBitmap(rgbPixels(), profile.size, profile.size, Bitmap.Config.ARGB_8888)
+internal fun PreparedImage.bitmap(): Bitmap = Bitmap.createBitmap(rgbPixels(), profile.width, profile.height, Bitmap.Config.ARGB_8888)
 
 internal data class GalleryEntry(
     val directory: File,
@@ -109,9 +109,9 @@ internal class Gallery(
         val colors = storedColors(properties, profile)
         val bitmap = requireNotNull(BitmapFactory.decodeFile(entry.png.path))
         try {
-            require(bitmap.width == profile.size && bitmap.height == profile.size)
-            val pixels = IntArray(profile.size * profile.size)
-            bitmap.getPixels(pixels, 0, profile.size, 0, 0, profile.size, profile.size)
+            require(bitmap.width == profile.width && bitmap.height == profile.height)
+            val pixels = IntArray(profile.pixelCount)
+            bitmap.getPixels(pixels, 0, profile.width, 0, 0, profile.width, profile.height)
             return PreparedImage.fromRgb(profile, pixels, colors)
         } finally {
             bitmap.recycle()

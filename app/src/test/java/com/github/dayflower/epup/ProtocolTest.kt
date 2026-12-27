@@ -19,14 +19,15 @@ internal fun config(
     vendor: ByteArray = bytes(0x20, 0x1e, 0xa0, 1),
     suffix: ByteArray = byteArrayOf(),
     d1Tail: ByteArray = bytes(0x99),
+    geometry: ByteArray? = null,
 ): ByteArray {
-    val size =
-        when (mode) {
+    val dimensions =
+        geometry ?: when (mode) {
             0x60 -> bytes(0, 240, 0, 240)
             0x40 -> bytes(0, 200, 0, 200)
             else -> bytes(1, 0x90, 0, 200)
         }
-    return bytes(0xc0, vendor.size) + vendor + bytes(0xa0, 7, 0xf0, 7, mode) + size +
+    return bytes(0xc0, vendor.size) + vendor + bytes(0xa0, 7, 0xf0, 7, mode) + dimensions +
         bytes(0xd1, 2 + d1Tail.size, capability, if (mode == 0x60) 0x20 else 0x10) + d1Tail +
         (palette?.let { bytes(0xe0, it.size) + it } ?: byteArrayOf()) + suffix + ack
 }
@@ -46,6 +47,62 @@ class ProtocolTest {
         assertNull(Identification.read(a0Extended).profile)
         val wrongPrefix = config().apply { this[18] = 0x10 }
         assertNull(Identification.read(wrongPrefix).profile)
+    }
+
+    @Test fun identifiesEinky3sFromItsReportedTypeAConfiguration() {
+        val device =
+            Identification.read(
+                config(
+                    geometry = bytes(0x01, 0x90, 0x01, 0x30),
+                    d1Tail = ByteArray(5),
+                    palette = samplePalette,
+                ),
+            )
+        assertEquals(Profile.EINKY_3S, device.profile)
+        assertEquals(304, device.profile!!.width)
+        assertEquals(400, device.profile!!.height)
+        assertEquals(4, device.profile!!.bitsPerPixel)
+        assertEquals(4, device.profile!!.destinationCount)
+        assertEquals(Compression.SUPPORTED, device.compression)
+        assertArrayEquals(bytes(0xf0, 7, 0x60, 1, 0x90, 1, 0x30), device.tlvs.getValue(0xa0))
+        assertArrayEquals(bytes(1, 0x20, 0, 0, 0, 0, 0), device.tlvs.getValue(0xd1))
+        assertArrayEquals(samplePalette, device.tlvs.getValue(0xe0))
+        // Hardware confirmed the E0 low-nibble wire codes once orientation was correct:
+        // wire 0=black, 1=white, 2=yellow, 3=red, 5=blue, 6=green.
+        assertEquals(
+            mapOf(
+                Ink.BLACK to 0,
+                Ink.WHITE to 1,
+                Ink.RED to 3,
+                Ink.YELLOW to 2,
+                Ink.GREEN to 6,
+                Ink.BLUE to 5,
+            ),
+            device.palette,
+        )
+        assertEquals(Profile.EINKY_3S.fallback, device.palette)
+        assertNull(device.paletteError)
+        assertNull(Transfer.blockedReason(device))
+
+        // Nearby dimensions and other panel types must not inherit this profile.
+        val nearbyDimensions =
+            Identification.read(
+                config(geometry = bytes(0x01, 0x90, 0x01, 0x31), d1Tail = ByteArray(5)),
+            )
+        assertNull(nearbyDimensions.profile)
+        val wrongType =
+            Identification.read(
+                config(mode = 0x40, geometry = bytes(0x01, 0x90, 0x01, 0x30), d1Tail = ByteArray(5)),
+            )
+        assertNull(wrongType.profile)
+        val malformedPalette =
+            Identification.read(
+                config(geometry = bytes(0x01, 0x90, 0x01, 0x30), d1Tail = ByteArray(5), palette = byteArrayOf()),
+            )
+        assertEquals(Profile.EINKY_3S, malformedPalette.profile)
+        assertNull(malformedPalette.palette)
+        assertNotNull(malformedPalette.paletteError)
+        assertNotNull(Transfer.blockedReason(malformedPalette))
     }
 
     @Test fun automaticallySelectsFourColorForTheKnownTwoColorResponse() {
@@ -112,14 +169,15 @@ class ProtocolTest {
     }
 
     @Test fun packsSixColorRowsIntoFourConsecutiveDestinations() {
-        val size = Profile.SIX.size
-        val pixels = MutableList(size * size) { Ink.WHITE }
-        pixels[size - 1] = Ink.RED
-        pixels[size - 2] = Ink.YELLOW
+        val width = Profile.SIX.width
+        val height = Profile.SIX.height
+        val pixels = MutableList(width * height) { Ink.WHITE }
+        pixels[width - 1] = Ink.RED
+        pixels[width - 2] = Ink.YELLOW
         pixels[0] = Ink.BLACK
-        pixels[size * 61 - 1] = Ink.GREEN
-        pixels[size * 61 - 2] = Ink.BLUE
-        pixels[size * size - 1] = Ink.YELLOW
+        pixels[width * 61 - 1] = Ink.GREEN
+        pixels[width * 61 - 2] = Ink.BLUE
+        pixels[width * height - 1] = Ink.YELLOW
         val data = PanelEncoding.encode(PreparedImage(Profile.SIX, pixels), Profile.SIX.fallback)
         assertEquals(listOf(7200, 7200, 7200, 7200), data.map { it.size })
         assertEquals(0x32, data[0][0].unsigned())
@@ -128,8 +186,51 @@ class ProtocolTest {
         assertEquals(0x21, data[3][7080].unsigned())
     }
 
+    @Test fun packsEinky3sInCalibratedColumnOrderIntoFourConsecutiveDestinations() {
+        val width = Profile.EINKY_3S.width
+        val height = Profile.EINKY_3S.height
+        val pixels = MutableList(width * height) { Ink.WHITE }
+
+        // Leftmost column: top two pixels, then bottom two pixels.
+        pixels[0] = Ink.RED
+        pixels[width] = Ink.GREEN
+        pixels[(height - 1) * width] = Ink.YELLOW
+
+        // Next column to the right starts 200 packed bytes after the leftmost column.
+        pixels[1] = Ink.YELLOW
+        pixels[width + 1] = Ink.BLUE
+
+        // The last byte of destination 0 and the first byte of destination 1.
+        pixels[398 * width + 75] = Ink.RED
+        pixels[399 * width + 75] = Ink.YELLOW
+        pixels[76] = Ink.GREEN
+        pixels[width + 76] = Ink.BLUE
+
+        // Destination 3 starts with column 228 and ends with the rightmost column.
+        pixels[228] = Ink.BLACK
+        pixels[398 * width + width - 1] = Ink.BLACK
+        pixels[399 * width + width - 1] = Ink.RED
+
+        val data = PanelEncoding.encode(PreparedImage(Profile.EINKY_3S, pixels), Profile.EINKY_3S.fallback)
+        assertEquals(listOf(15_200, 15_200, 15_200, 15_200), data.map { it.size })
+        assertEquals(width * height / 2, data.sumOf { it.size })
+
+        // E0 wire codes confirmed on Einky 3S hardware:
+        // BLACK=0, WHITE=1, RED=3, YELLOW=2, GREEN=6, BLUE=5.
+        // Two pixels in one byte are vertically adjacent in one logical column, top first.
+        assertEquals(0x36, data[0][0].unsigned())
+        assertEquals(0x12, data[0][199].unsigned())
+        assertEquals(0x25, data[0][200].unsigned())
+        assertEquals(0x11, data[0][15000].unsigned())
+        assertEquals(0x32, data[0][15199].unsigned())
+        assertEquals(0x65, data[1][0].unsigned())
+        assertEquals(0x01, data[3][0].unsigned())
+        assertEquals(0x11, data[3][15000].unsigned())
+        assertEquals(0x03, data[3][15199].unsigned())
+    }
+
     @Test fun packsFourColorColumnsWithBothReferenceTransforms() {
-        val size = Profile.FOUR.size
+        val size = Profile.FOUR.width
         val pixels = MutableList(size * size) { Ink.WHITE }
         pixels[0] = Ink.BLACK
         pixels[1] = Ink.WHITE
@@ -176,6 +277,43 @@ class ProtocolTest {
                         if (!last) {
                             257
                         } else if (block == 3) {
+                            216
+                        } else {
+                            19
+                        },
+                        command.size,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun fragmentsEachEinky3sDestinationIntoEightLzoBlocks() {
+        val payload = D3.build(List(4) { ByteArray(15_200) }, LzoPolicy.LITERAL)
+        assertEquals(272, payload.commands.size)
+        assertEquals(257, payload.largestCommand)
+        for (destination in 0..3) {
+            for (block in 0..7) {
+                val fragments = if (block == 7) 5 else 9
+                for (fragment in 0 until fragments) {
+                    val command = payload.commands[destination * 68 + block * 9 + fragment]
+                    val last = fragment == fragments - 1
+                    assertArrayEquals(
+                        bytes(
+                            0xf0,
+                            0xd3,
+                            destination,
+                            if (last) 1 else 0,
+                            command.size - 5,
+                            block,
+                            fragment,
+                        ),
+                        command.copyOf(7),
+                    )
+                    assertEquals(
+                        if (!last) {
+                            257
+                        } else if (block == 7) {
                             216
                         } else {
                             19

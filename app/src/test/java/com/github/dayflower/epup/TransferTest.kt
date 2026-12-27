@@ -106,6 +106,42 @@ class TransferTest {
         }
     }
 
+    @Test fun preparesAndUploadsEinky3sRectangularImageWithBothCompressionPolicies() {
+        val observed =
+            config(
+                geometry = bytes(0x01, 0x90, 0x01, 0x30),
+                d1Tail = ByteArray(5),
+                palette = samplePalette,
+            )
+        val keychain = Identification.read(observed)
+        val image = PreparedImage(Profile.EINKY_3S, List(Profile.EINKY_3S.pixelCount) { Ink.WHITE })
+        for (policy in LzoPolicy.entries) {
+            val transfer = Transfer.prepare(image, keychain, policy)
+            assertEquals(policy == LzoPolicy.WHEN_SMALLER, transfer.payload.compressed)
+            if (policy == LzoPolicy.LITERAL) {
+                assertEquals(272, transfer.payload.commands.size)
+                assertEquals(257, transfer.payload.largestCommand)
+            }
+            var polls = 0
+            val script =
+                Script {
+                    when (it[1].unsigned()) {
+                        0xd1 -> observed
+                        0xde -> if (polls++ == 0) busy else idle
+                        else -> ack
+                    }
+                }
+            val progress = mutableListOf<Progress>()
+            script.upload(transfer, progress::add)
+            val expected =
+                listOf(configRequest) + transfer.payload.commands +
+                    listOf(refreshRequest, statusRequest, statusRequest)
+            assertEquals(expected.map { it.hex() }, script.requests.map { it.hex() })
+            assertEquals(listOf(3000L, 750L), script.waits)
+            assertEquals(listOf(Progress.Refreshing(0), Progress.Completed(3750)), progress.takeLast(2))
+        }
+    }
+
     @Test fun rechecksTheVerifiedFourColorConfigurationBeforeSendingAnyImageData() {
         val observed = config(mode = 0x20, d1Tail = ByteArray(5))
         val image = PreparedImage(Profile.FOUR, List(40_000) { Ink.WHITE })

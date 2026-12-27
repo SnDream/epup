@@ -19,33 +19,73 @@ internal enum class Ink(
     BLUE(7),
 }
 
+// Wire nibbles for the six-color E0 palette. Hardware feedback from the Einky 3S,
+// after its orientation was corrected, confirmed these are also its physical colors:
+// 0=black, 1=white, 2=yellow, 3=red, 5=blue, 6=green. Do not confuse them with the
+// logical Ink ids (red=2, yellow=3, green=5, blue=7).
+private val sixInkWireCodes =
+    mapOf(
+        Ink.BLACK to 0,
+        Ink.WHITE to 1,
+        Ink.RED to 3,
+        Ink.YELLOW to 2,
+        Ink.GREEN to 6,
+        Ink.BLUE to 5,
+    )
+
+// OpenDisplay/epaper-dithering, spectra_7_3_6color_cr30.json (7.3-inch Spectra 6).
+// Panel-white-relative D65 Lab converted to sRGB for use as an approximation.
+private val sixInkAppearance =
+    mapOf(
+        Ink.BLACK to 0x493450,
+        Ink.WHITE to 0xffffff,
+        Ink.RED to 0xba3227,
+        Ink.YELLOW to 0xfffb06,
+        Ink.GREEN to 0x3f8b6c,
+        Ink.BLUE to 0x2a7dd5,
+    )
+
+// Order in which a panel consumes consecutive packed pixels from the wire stream.
+internal enum class PixelOrder {
+    ROW_LEFT_TO_RIGHT,
+    ROW_RIGHT_TO_LEFT,
+    COLUMN_LEFT_TO_RIGHT,
+}
+
 internal enum class Profile(
     val label: String,
-    val size: Int,
+    val width: Int,
+    val height: Int,
+    val bitsPerPixel: Int,
+    val destinationCount: Int,
+    val pixelOrder: PixelOrder,
     val fallback: Map<Ink, Int>,
     private val appearanceRgb: Map<Ink, Int>,
 ) {
-    // OpenDisplay/epaper-dithering, spectra_7_3_6color_cr30.json (7.3-inch Spectra 6).
-    // Panel-white-relative D65 Lab converted to sRGB for use as an approximation.
     SIX(
         "Hipoink Einky 1.54 inch (6 colors)",
         240,
-        mapOf(
-            Ink.BLACK to 0,
-            Ink.WHITE to 1,
-            Ink.RED to 3,
-            Ink.YELLOW to 2,
-            Ink.GREEN to 6,
-            Ink.BLUE to 5,
-        ),
-        mapOf(
-            Ink.BLACK to 0x493450,
-            Ink.WHITE to 0xffffff,
-            Ink.RED to 0xba3227,
-            Ink.YELLOW to 0xfffb06,
-            Ink.GREEN to 0x3f8b6c,
-            Ink.BLUE to 0x2a7dd5,
-        ),
+        240,
+        4,
+        4,
+        PixelOrder.ROW_RIGHT_TO_LEFT,
+        sixInkWireCodes,
+        sixInkAppearance,
+    ),
+
+    // Hipoink Einky 3S (type A). A0 carries the big-endian dimensions 400 and 304;
+    // the type byte is 0x60 and D1/E0 use the same six-color format as SIX. The panel
+    // consumes vertical columns from left to right, top to bottom within each column.
+    // Keep this a separate profile so square and rectangular galleries cannot mix.
+    EINKY_3S(
+        "Hipoink Einky 3S (6 colors)",
+        304,
+        400,
+        4,
+        4,
+        PixelOrder.COLUMN_LEFT_TO_RIGHT,
+        sixInkWireCodes,
+        sixInkAppearance,
     ),
 
     // OpenDisplay/epaper-dithering, bwry16_measured.json (2.9-inch GDEY029F51H).
@@ -53,6 +93,10 @@ internal enum class Profile(
     FOUR(
         "Hipoink Einky 1.54 inch (4 colors)",
         200,
+        200,
+        2,
+        1,
+        PixelOrder.ROW_RIGHT_TO_LEFT,
         mapOf(
             Ink.BLACK to 0,
             Ink.WHITE to 1,
@@ -67,6 +111,12 @@ internal enum class Profile(
         ),
     ),
     ;
+
+    val pixelCount get() = width * height
+
+    val aspect: Double get() = width.toDouble() / height
+
+    val isSixColor get() = bitsPerPixel == 4
 
     fun argb(ink: Ink) = appearanceRgb.getValue(ink) or 0xff000000.toInt()
 }
@@ -91,6 +141,7 @@ internal object Identification {
     val request get() = bytes(0x00, 0xd1, 0x00, 0x00, 0x00)
     private val vendor = bytes(0x20, 0x1e, 0xa0, 0x01)
     private val six = bytes(0xf0, 0x07, 0x60, 0x00, 0xf0, 0x00, 0xf0)
+    private val einky3s = bytes(0xf0, 0x07, 0x60, 0x01, 0x90, 0x01, 0x30)
     private val four = bytes(0xf0, 0x07, 0x40, 0x00, 0xc8, 0x00, 0xc8)
     private val fourReportedAsTwo = bytes(0xf0, 0x07, 0x20, 0x01, 0x90, 0x00, 0xc8)
     private val verifiedFourD1 = bytes(1, 0x10, 0, 0, 0, 0, 0)
@@ -134,6 +185,7 @@ internal object Identification {
             !tlvs[0xc0].contentEquals(vendor) ->
                 return Keychain(tlvs, null, "Unsupported C0 vendor value.", capability, null)
             a0.contentEquals(six) && prefix.contentEquals(bytes(1, 0x20)) -> profile = Profile.SIX
+            a0.contentEquals(einky3s) && prefix.contentEquals(bytes(1, 0x20)) -> profile = Profile.EINKY_3S
             (a0.contentEquals(four) || a0.contentEquals(fourReportedAsTwo)) &&
                 prefix.contentEquals(bytes(1, 0x10)) -> profile = Profile.FOUR
             else -> return Keychain(tlvs, null, "Unrecognized A0 and D1 combination.", capability, null)
@@ -150,7 +202,7 @@ internal object Identification {
         table: ByteArray?,
     ): Map<Ink, Int> {
         if (table == null) return profile.fallback
-        require(profile == Profile.SIX) { "The four-color E0 format has yet to be verified." }
+        require(profile.isSixColor) { "The four-color E0 format has yet to be verified." }
         require(table.size >= 2 && table[0].unsigned() == 0x46 && table[1].unsigned() == 0xe0) {
             "Unsupported E0 header. Expected 46 E0."
         }

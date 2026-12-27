@@ -140,6 +140,7 @@ class MainActivity : Activity() {
                     when (profile) {
                         Profile.FOUR -> R.raw.gallery_sample_four
                         Profile.SIX -> R.raw.gallery_sample_six
+                        Profile.EINKY_3S -> R.raw.gallery_sample_einky3s
                     }
                 runCatching {
                     gallery.installSample(profile) { resources.openRawResource(sample) }
@@ -218,7 +219,13 @@ class MainActivity : Activity() {
             val session = nfcSession
             val upload = scan as? Scan.Upload
             val options =
-                if (upload?.transfer?.image?.profile == Profile.SIX) {
+                if (
+                    upload
+                        ?.transfer
+                        ?.image
+                        ?.profile
+                        ?.isSixColor == true
+                ) {
                     Bundle().apply {
                         // Let the first DE request run before the platform checks tag presence.
                         putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 5000)
@@ -475,7 +482,12 @@ class MainActivity : Activity() {
                     val bitmap =
                         if (uri != null) {
                             ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver, uri)) { decoder, info, _ ->
-                                val scale = minOf(1.0, (profile.size * 8.0) / maxOf(info.size.width, info.size.height))
+                                val scale =
+                                    minOf(
+                                        1.0,
+                                        (maxOf(profile.width, profile.height) * 8.0) /
+                                            maxOf(info.size.width, info.size.height),
+                                    )
                                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                                 decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
                                 decoder.setTargetSize(
@@ -764,7 +776,7 @@ class MainActivity : Activity() {
             heading(active.assessment)
             val profile = active.profile
             if (profile != null) {
-                label("${profile.size} × ${profile.size} pixels")
+                label("${profile.width} × ${profile.height} pixels")
                 label(Transfer.blockedReason(active) ?: "Ready to transfer")
                 footer.addPrimary("Open gallery") { openGallery(active) }
                 footer.addButton("Read another tag", action = ::startIdentification)
@@ -827,11 +839,12 @@ class MainActivity : Activity() {
                                 setOnClickListener {
                                     if (mode == Resize.ADJUST) {
                                         val photo = source ?: return@setOnClickListener
+                                        val target = prepared?.profile ?: keychain?.profile ?: return@setOnClickListener
                                         cropDraft =
                                             crop ?: if (resize == Resize.CROP) {
-                                                CropRegion.centered(photo.width, photo.height)
+                                                CropRegion.centered(photo.width, photo.height, target.aspect)
                                             } else {
-                                                CropRegion.fit(photo.width, photo.height)
+                                                CropRegion.fit(photo.width, photo.height, target.aspect)
                                             }
                                         navigate(Screen.CROP)
                                     } else if (mode != resize || prepared == null) {
@@ -892,7 +905,7 @@ class MainActivity : Activity() {
                 max = 100
                 minimumHeight = dp(48)
             }
-        val initial = cropDraft ?: CropRegion.fit(photo.width, photo.height)
+        val initial = cropDraft ?: CropRegion.fit(photo.width, photo.height, keychain?.profile?.aspect ?: 1.0)
         val viewport =
             CropView(this, photo, initial) {
                 cropDraft = it
@@ -915,7 +928,11 @@ class MainActivity : Activity() {
             },
         )
         val available = resources.configuration
-        val viewportHeight = minOf(available.screenWidthDp - 32, available.screenHeightDp / 2, 320).coerceAtLeast(120)
+        val targetAspect = keychain?.profile?.aspect ?: 1.0
+        val viewportWidth = (available.screenWidthDp - 32).coerceAtLeast(120)
+        val portrait = targetAspect < 1.0
+        val preferredHeight = if (portrait) maxOf(viewportWidth, (viewportWidth / targetAspect).roundToInt()) else viewportWidth
+        val viewportHeight = minOf(preferredHeight, available.screenHeightDp / 2, if (portrait) 480 else 320).coerceAtLeast(120)
         content.addView(viewport, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(viewportHeight)))
         label("Drag to move · Pinch to zoom").gravity = Gravity.CENTER
         label("Zoom").labelFor = zoom.id

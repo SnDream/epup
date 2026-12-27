@@ -67,7 +67,7 @@ internal class CropView(
         }
 
     init {
-        contentDescription = "Photo position in the square display"
+        contentDescription = "Photo position in the display crop"
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
@@ -80,7 +80,7 @@ internal class CropView(
         update(crop.zoom(crop.side / side, 0.5, 0.5, photo.width, photo.height))
     }
 
-    fun reset() = update(CropRegion.fit(photo.width, photo.height))
+    fun reset() = update(CropRegion.fit(photo.width, photo.height, crop.aspect))
 
     private fun update(next: CropRegion) {
         if (crop == next) return
@@ -95,7 +95,7 @@ internal class CropView(
         dx: Float,
         dy: Float,
     ) {
-        val pixelsPerPoint = region.side / frame.width()
+        val pixelsPerPoint = region.width / frame.width()
         update(region.move(-dx * pixelsPerPoint, -dy * pixelsPerPoint, photo.width, photo.height))
     }
 
@@ -105,15 +105,19 @@ internal class CropView(
         oldw: Int,
         oldh: Int,
     ) {
-        val halfSide = minOf(w, h) * 0.42f
-        frame.set(w / 2f - halfSide, h / 2f - halfSide, w / 2f + halfSide, h / 2f + halfSide)
+        val availableWidth = w * 0.84f
+        val availableHeight = h * 0.84f
+        val aspect = crop.aspect.toFloat()
+        val frameWidth = minOf(availableWidth, availableHeight * aspect)
+        val frameHeight = frameWidth / aspect
+        frame.set(w / 2f - frameWidth / 2f, h / 2f - frameHeight / 2f, w / 2f + frameWidth / 2f, h / 2f + frameHeight / 2f)
     }
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(Color.rgb(35, 38, 37))
         if (frame.isEmpty) return
 
-        val scale = frame.width() / crop.side
+        val scale = frame.width() / crop.width
         val x = frame.left - crop.left * scale
         val y = frame.top - crop.top * scale
         imageBounds.set(
@@ -167,12 +171,13 @@ internal class CropView(
         arguments: Bundle?,
     ): Boolean {
         if (frame.isEmpty) return super.performAccessibilityAction(action, arguments)
-        val step = frame.width() / 8
+        val horizontalStep = frame.width() / 8
+        val verticalStep = frame.height() / 8
         when (action) {
-            panActions[0].id -> pan(crop, step, 0f)
-            panActions[1].id -> pan(crop, -step, 0f)
-            panActions[2].id -> pan(crop, 0f, step)
-            panActions[3].id -> pan(crop, 0f, -step)
+            panActions[0].id -> pan(crop, horizontalStep, 0f)
+            panActions[1].id -> pan(crop, -horizontalStep, 0f)
+            panActions[2].id -> pan(crop, 0f, verticalStep)
+            panActions[3].id -> pan(crop, 0f, -verticalStep)
             else -> return super.performAccessibilityAction(action, arguments)
         }
         return true

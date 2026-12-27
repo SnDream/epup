@@ -13,6 +13,7 @@ epup is an Android app that transfers images to compatible e-paper devices over 
 | --- | --- | --- | --- |
 | Hipoink | Einky 1.54-inch (4-color) | 200 × 200 | Black, white, red, yellow |
 | Hipoink | Einky 1.54-inch (6-color) | 240 × 240 | Black, white, red, yellow, green, blue |
+| Hipoink | Einky 3S | 304 × 400 | Black, white, red, yellow, green, blue |
 
 Compatibility also depends on the device's configuration. Look for **Ready to transfer** after scanning it.
 

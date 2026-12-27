@@ -12,35 +12,63 @@ internal enum class LzoPolicy(
 internal enum class FourColorOrientation { HIPOINK, GOOD_DISPLAY }
 
 internal object PanelEncoding {
+    // Each panel consumes the packed stream in its own native order:
+    // - SIX scans rows from top to bottom, each row from right to left.
+    // - EINKY_3S consumes vertical columns from left to right, top to bottom within
+    //   each column. Two nibbles in one byte are adjacent rows, top pixel first.
+    // - FOUR follows the supplied reference orientation.
+    // In every case the first pixel in a byte occupies the high bits, and each frame
+    // is split into consecutive destinations of equal size (not separate color planes).
     fun encode(
         image: PreparedImage,
         codes: Map<Ink, Int>,
         orientation: FourColorOrientation = FourColorOrientation.HIPOINK,
     ): List<ByteArray> {
+        val profile = image.profile
         require(codes.keys.containsAll(image.colors)) { "The destination palette cannot represent the image." }
-        val size = image.profile.size
-        val bits = if (image.profile == Profile.SIX) 4 else 2
+        val width = profile.width
+        val height = profile.height
+        val bits = profile.bitsPerPixel
         val pixelsPerByte = 8 / bits
-        val frame = ByteArray(size * size / pixelsPerByte)
+        require(width % pixelsPerByte == 0) { "The panel width must contain a whole number of packed bytes." }
+        require(height % pixelsPerByte == 0) { "The panel height must contain a whole number of packed bytes." }
+        require(profile.pixelCount * bits % 8 == 0) { "The frame must contain a whole number of bytes." }
+        val order =
+            if (!profile.isSixColor && orientation == FourColorOrientation.GOOD_DISPLAY) {
+                PixelOrder.ROW_LEFT_TO_RIGHT
+            } else {
+                profile.pixelOrder
+            }
+        val frame = ByteArray(profile.pixelCount * bits / 8)
         val indexed = image.pixels.map { codes.getValue(it).also { code -> require(code in 0 until (1 shl bits)) } }
         var output = 0
-        for (line in 0 until size) {
-            for (group in 0 until size step pixelsPerByte) {
-                var packed = 0
-                for (pixel in group until group + pixelsPerByte) {
-                    val index =
-                        when {
-                            image.profile == Profile.SIX -> line * size + size - 1 - pixel
-                            // Inverse of a clockwise rotation after the optional horizontal flip.
-                            orientation == FourColorOrientation.HIPOINK -> line * size + size - 1 - pixel
-                            else -> line * size + pixel
-                        }
-                    packed = (packed shl bits) or indexed[index]
+        var packed = 0
+        for (position in 0 until profile.pixelCount) {
+            val index =
+                when (order) {
+                    PixelOrder.ROW_LEFT_TO_RIGHT -> position
+                    PixelOrder.ROW_RIGHT_TO_LEFT -> {
+                        val line = position / width
+                        val pixel = position % width
+                        line * width + width - 1 - pixel
+                    }
+                    PixelOrder.COLUMN_LEFT_TO_RIGHT -> {
+                        val column = position / height
+                        val row = position % height
+                        row * width + column
+                    }
                 }
+            packed = (packed shl bits) or indexed[index]
+            if ((position + 1) % pixelsPerByte == 0) {
                 frame[output++] = packed.toByte()
+                packed = 0
             }
         }
-        val destinationSize = if (image.profile == Profile.SIX) 7200 else 10000
+        require(output == frame.size)
+        require(profile.destinationCount > 0 && frame.size % profile.destinationCount == 0) {
+            "The frame must split evenly between the destination regions."
+        }
+        val destinationSize = frame.size / profile.destinationCount
         return (frame.indices step destinationSize).map { frame.copyOfRange(it, it + destinationSize) }
     }
 }

@@ -5,6 +5,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 internal enum class Resize(
     val label: String,
@@ -15,19 +16,26 @@ internal enum class Resize(
     ADJUST("Adjust"),
 }
 
-// Coordinates describe the edges of a square in source-image pixels.
+// Coordinates describe the visible rectangle in source-image pixels. The rectangle keeps
+// the target display's aspect ratio, so moving or zooming never distorts the photo.
 @ConsistentCopyVisibility
 internal data class CropRegion private constructor(
     val left: Double,
     val top: Double,
+    // Geometric-mean extent, used as the single zoom dimension for every aspect ratio.
     val side: Double,
+    val aspect: Double,
 ) {
+    val width get() = side * sqrt(aspect)
+
+    val height get() = side / sqrt(aspect)
+
     fun move(
         dx: Double,
         dy: Double,
         width: Int,
         height: Int,
-    ) = bounded(left + dx, top + dy, side, width, height)
+    ) = bounded(left + dx, top + dy, side, aspect, width, height)
 
     fun zoom(
         factor: Double,
@@ -37,10 +45,13 @@ internal data class CropRegion private constructor(
         height: Int,
     ): CropRegion {
         val newSide = (side / factor).coerceIn(minSide(width, height), maxSide(width, height))
+        val newWidth = newSide * sqrt(aspect)
+        val newHeight = newSide / sqrt(aspect)
         return bounded(
-            left + (side - newSide) * focusX,
-            top + (side - newSide) * focusY,
+            left + (this.width - newWidth) * focusX,
+            top + (this.height - newHeight) * focusY,
             newSide,
+            aspect,
             width,
             height,
         )
@@ -60,35 +71,59 @@ internal data class CropRegion private constructor(
         fun centered(
             width: Int,
             height: Int,
-        ) = centeredSquare(width, height, min(width, height).toDouble())
+            aspect: Double = 1.0,
+        ): CropRegion {
+            require(width > 0 && height > 0 && aspect > 0.0 && aspect.isFinite())
+            val fittedWidth = min(width.toDouble(), height * aspect)
+            return fromBounds((width - fittedWidth) / 2, (height - fittedWidth / aspect) / 2, fittedWidth, aspect)
+        }
 
         fun fit(
             width: Int,
             height: Int,
-        ) = centeredSquare(width, height, max(width, height).toDouble())
+            aspect: Double = 1.0,
+        ): CropRegion {
+            require(width > 0 && height > 0 && aspect > 0.0 && aspect.isFinite())
+            val fittedWidth = max(width.toDouble(), height * aspect)
+            return fromBounds((width - fittedWidth) / 2, (height - fittedWidth / aspect) / 2, fittedWidth, aspect)
+        }
 
-        private fun centeredSquare(
-            width: Int,
-            height: Int,
-            side: Double,
-        ) = CropRegion((width - side) / 2, (height - side) / 2, side)
+        private fun fromBounds(
+            left: Double,
+            top: Double,
+            width: Double,
+            aspect: Double,
+        ): CropRegion {
+            val height = width / aspect
+            return CropRegion(left, top, sqrt(width * height), aspect)
+        }
 
         private fun bounded(
             left: Double,
             top: Double,
             side: Double,
+            aspect: Double,
             width: Int,
             height: Int,
-        ) = CropRegion(boundOffset(left, side, width), boundOffset(top, side, height), side)
+        ): CropRegion {
+            val regionWidth = side * sqrt(aspect)
+            val regionHeight = side / sqrt(aspect)
+            return CropRegion(
+                boundOffset(left, regionWidth, width),
+                boundOffset(top, regionHeight, height),
+                side,
+                aspect,
+            )
+        }
 
         // Keep at least half of the visible extent on each axis when panning toward an edge.
         private fun boundOffset(
             offset: Double,
-            side: Double,
-            extent: Int,
+            extent: Double,
+            axis: Int,
         ): Double {
-            val overlap = min(side, extent.toDouble()) / 2
-            return offset.coerceIn(overlap - side, extent - overlap)
+            val overlap = min(extent, axis.toDouble()) / 2
+            return offset.coerceIn(overlap - extent, axis - overlap)
         }
     }
 }
@@ -168,7 +203,7 @@ internal class PreparedImage(
     val pixels: List<Ink>,
 ) {
     init {
-        require(pixels.size == profile.size * profile.size)
+        require(pixels.size == profile.pixelCount)
         require(pixels.all { it in profile.fallback })
     }
 
@@ -258,50 +293,55 @@ internal object ImagePreparation {
     ): PreparedImage {
         require(width > 0 && height > 0 && source.size == width * height)
         require(Ink.WHITE in palette && profile.fallback.keys.containsAll(palette))
-        val size = profile.size
+        val targetWidth = profile.width
+        val targetHeight = profile.height
+        val targetAspect = profile.aspect
         val region =
             when (resize) {
-                Resize.CROP -> CropRegion.centered(width, height)
-                Resize.ADJUST -> crop ?: CropRegion.centered(width, height)
+                Resize.CROP -> CropRegion.centered(width, height, targetAspect)
+                Resize.ADJUST -> crop ?: CropRegion.centered(width, height, targetAspect)
                 Resize.FIT, Resize.STRETCH -> null
             }
-        val fitScale = size.toDouble() / max(width, height)
-        val scaledWidth = if (resize == Resize.FIT) (width * fitScale).roundToInt().coerceAtLeast(1) else size
-        val scaledHeight = if (resize == Resize.FIT) (height * fitScale).roundToInt().coerceAtLeast(1) else size
-        val left = Math.floorDiv(size - scaledWidth, 2)
-        val top = Math.floorDiv(size - scaledHeight, 2)
+        // Fit preserves the source aspect ratio inside the rectangular target. Stretch
+        // fills both target axes independently. CROP and ADJUST fill the target from
+        // a region already shaped to the target's aspect ratio.
+        val fitScale = minOf(targetWidth.toDouble() / width, targetHeight.toDouble() / height)
+        val scaledWidth = if (resize == Resize.FIT) (width * fitScale).roundToInt().coerceAtLeast(1) else targetWidth
+        val scaledHeight = if (resize == Resize.FIT) (height * fitScale).roundToInt().coerceAtLeast(1) else targetHeight
+        val left = Math.floorDiv(targetWidth - scaledWidth, 2)
+        val top = Math.floorDiv(targetHeight - scaledHeight, 2)
         val imageColumns =
             if (region == null) {
                 left until left + scaledWidth
             } else {
-                cropContent(region.left, region.side, width, size)
+                cropContent(region.left, region.width, width, targetWidth)
             }
         val imageRows =
             if (region == null) {
                 top until top + scaledHeight
             } else {
-                cropContent(region.top, region.side, height, size)
+                cropContent(region.top, region.height, height, targetHeight)
             }
         val contentLeft = imageColumns.first
         val contentTop = imageRows.first
         val contentRight = imageColumns.last + 1
         val contentBottom = imageRows.last + 1
-        val intermediate = IntArray(size * size)
+        val intermediate = IntArray(profile.pixelCount)
         for (y in contentTop until contentBottom) {
             for (x in contentLeft until contentRight) {
                 val sx =
                     if (region == null) {
                         (x - left + 0.5) * width / scaledWidth
                     } else {
-                        region.left + (x + 0.5) * region.side / size
+                        region.left + (x + 0.5) * region.width / targetWidth
                     }
                 val sy =
                     if (region == null) {
                         (y - top + 0.5) * height / scaledHeight
                     } else {
-                        region.top + (y + 0.5) * region.side / size
+                        region.top + (y + 0.5) * region.height / targetHeight
                     }
-                intermediate[y * size + x] =
+                intermediate[y * targetWidth + x] =
                     sample(
                         source,
                         width,
@@ -312,7 +352,7 @@ internal object ImagePreparation {
             }
         }
 
-        val output = MutableList(size * size) { Ink.WHITE }
+        val output = MutableList(profile.pixelCount) { Ink.WHITE }
         val bayer = options.bayerSize.takeIf { reduction == Reduction.BAYER }
         val kernel =
             diffusionKernels[reduction].orEmpty().map { tap ->
@@ -335,7 +375,7 @@ internal object ImagePreparation {
             val columns = if (step > 0) scanLeft until scanRight else scanRight - 1 downTo scanLeft
             for (x in columns) {
                 val sourceX = x.coerceIn(contentLeft, contentRight - 1)
-                val index = sourceY * size + sourceX
+                val index = sourceY * targetWidth + sourceX
                 val errorIndex = (errorRow + x - scanLeft) * 3
                 val threshold = bayer?.offsetAt(x, y) ?: 0f
                 for (channel in 0..2) {
@@ -373,18 +413,18 @@ internal object ImagePreparation {
 
     private fun cropContent(
         offset: Double,
-        side: Double,
-        extent: Int,
-        size: Int,
+        regionExtent: Double,
+        sourceExtent: Int,
+        outputExtent: Int,
     ): IntRange {
-        val start = (-offset * size / side).coerceAtLeast(0.0)
-        val end = ((extent - offset) * size / side).coerceAtMost(size.toDouble())
+        val start = (-offset * outputExtent / regionExtent).coerceAtLeast(0.0)
+        val end = ((sourceExtent - offset) * outputExtent / regionExtent).coerceAtMost(outputExtent.toDouble())
         val first = ceil(start - 0.5).toInt()
         val endExclusive = ceil(end - 0.5).toInt()
         if (first < endExclusive) return first until endExclusive
 
         // Retain one pixel when a very thin image falls between output pixel centers.
-        val nearest = ((start + end) / 2).toInt().coerceIn(0, size - 1)
+        val nearest = ((start + end) / 2).toInt().coerceIn(0, outputExtent - 1)
         return nearest..nearest
     }
 

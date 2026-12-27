@@ -45,6 +45,7 @@ class ImagePreparationTest {
                         Resize.STRETCH,
                         method,
                     )
+                assertEquals(target.pixelCount, image.pixels.size)
                 assertEquals(setOf(Ink.RED), image.colors)
                 assertTrue(image.rgbPixels().all { it == red })
             }
@@ -98,7 +99,7 @@ class ImagePreparationTest {
             assertEquals(setOf(Ink.WHITE), prepare(Resize.CROP).colors)
             assertEquals(setOf(Ink.BLACK, Ink.WHITE), prepare(Resize.ADJUST, moved).colors)
             assertEquals(setOf(Ink.BLACK), prepare(Resize.ADJUST, zoomed).colors)
-            assertEquals(prepare(Resize.FIT).pixels, prepare(Resize.ADJUST, CropRegion.fit(width, height)).pixels)
+            assertEquals(prepare(Resize.FIT).pixels, prepare(Resize.ADJUST, CropRegion.fit(width, height, target.aspect)).pixels)
             for (mode in listOf(Resize.CROP, Resize.FIT, Resize.STRETCH)) {
                 assertEquals(prepare(mode).pixels, prepare(mode, zoomed).pixels)
             }
@@ -109,17 +110,24 @@ class ImagePreparationTest {
         val width = 12
         val height = 6
         val centered = CropRegion.centered(width, height)
-        val crop = centered.zoom(0.25, 0.5, 0.5, width, height).move(3.0, 3.0, width, height)
-        assertEquals(24.0, crop.side, 0.0)
+        val squareCrop = centered.zoom(0.25, 0.5, 0.5, width, height).move(3.0, 3.0, width, height)
+        assertEquals(24.0, squareCrop.side, 0.0)
         for (target in Profile.entries) {
+            val crop =
+                CropRegion
+                    .centered(width, height, target.aspect)
+                    .zoom(0.25, 0.5, 0.5, width, height)
+                    .move(3.0, 3.0, width, height)
             val source = IntArray(width * height) { target.argb(Ink.BLACK) }
             val palette = setOf(Ink.BLACK, Ink.WHITE)
-            val size = target.size
             val expected =
-                List(size * size) { index ->
-                    val x = index % size
-                    val y = index / size
-                    if (x in size / 8 until size * 5 / 8 && y in size / 4 until size / 2) Ink.BLACK else Ink.WHITE
+                List(target.pixelCount) { index ->
+                    val x = index % target.width
+                    val y = index / target.width
+                    val sx = crop.left + (x + 0.5) * crop.width / target.width
+                    val sy = crop.top + (y + 0.5) * crop.height / target.height
+                    val inside = sx >= 0.0 && sx < width && sy >= 0.0 && sy < height
+                    if (inside) Ink.BLACK else Ink.WHITE
                 }
             for (method in Reduction.entries) {
                 val image =
@@ -133,7 +141,7 @@ class ImagePreparationTest {
                         method,
                         crop = crop,
                     )
-                assertEquals(expected, image.pixels)
+                assertEquals("${target.name}, ${method.label}", expected, image.pixels)
             }
         }
     }
@@ -176,7 +184,7 @@ class ImagePreparationTest {
                 BayerSize.FOUR to "##.###.#",
                 BayerSize.EIGHT to "######.#",
             )
-        val size = profile.size
+        val size = profile.width
         val source = intArrayOf(0xff676767.toInt())
         val palette = setOf(Ink.BLACK, Ink.WHITE)
         for ((matrix, row) in expectedRows) {
@@ -217,7 +225,7 @@ class ImagePreparationTest {
                         Reduction.FLOYD_STEINBERG,
                         ReductionOptions(scanDirection = direction),
                     ).pixels
-                    .chunked(profile.size)
+                    .chunked(profile.width)
             }
         val leftToRight = patterns.getValue(ScanDirection.LEFT_TO_RIGHT)
         val rightToLeft = patterns.getValue(ScanDirection.RIGHT_TO_LEFT)
@@ -259,15 +267,15 @@ class ImagePreparationTest {
                 Reduction.STUCKI to listOf(".##.#.#.##.#", "##.###.#.##.", ".##.#.##.#.#", "#.#.##.##.##"),
                 Reduction.ATKINSON to listOf("#.####..##.#", "#.##.###.##.", "##.#..##.###", "##.###.##..#"),
             )
-        val size = profile.size
+        val width = profile.width
         val height = 4
-        val top = (size - height) / 2
-        val source = IntArray(size * height) { 0xff717171.toInt() }
+        val top = (profile.height - height) / 2
+        val source = IntArray(width * height) { 0xff717171.toInt() }
         val palette = setOf(Ink.BLACK, Ink.WHITE)
         for ((method, rows) in expected) {
-            val image = ImagePreparation.prepare(source, size, height, profile, palette, Resize.FIT, method)
+            val image = ImagePreparation.prepare(source, width, height, profile, palette, Resize.FIT, method)
             rows.forEachIndexed { y, row ->
-                val start = (top + y) * size
+                val start = (top + y) * width
                 val expectedInks = row.map { if (it == '#') Ink.BLACK else Ink.WHITE }
                 assertEquals("${method.label}, row $y", expectedInks, image.pixels.subList(start, start + row.length))
             }
@@ -276,7 +284,8 @@ class ImagePreparationTest {
 
     @Test fun diffusionAvoidsRedLinesAtGrayImageEdges() {
         val methods = listOf(Reduction.FLOYD_STEINBERG, Reduction.JARVIS_JUDICE_NINKE, Reduction.STUCKI, Reduction.ATKINSON)
-        val size = profile.size
+        val width = profile.width
+        val height = profile.height
         for (method in methods) {
             val image =
                 ImagePreparation.prepare(
@@ -288,21 +297,24 @@ class ImagePreparationTest {
                     Resize.STRETCH,
                     method,
                 )
-            val redAcrossTop = image.pixels.take(size).count { it == Ink.RED }
-            val redDownLeft = (0 until size).count { image.pixels[it * size] == Ink.RED }
-            assertTrue("${method.label}: $redAcrossTop red pixels across the top", redAcrossTop < size / 3)
-            assertTrue("${method.label}: $redDownLeft red pixels down the left", redDownLeft < size / 3)
+            val redAcrossTop = image.pixels.take(width).count { it == Ink.RED }
+            val redDownLeft = (0 until height).count { image.pixels[it * width] == Ink.RED }
+            assertTrue("${method.label}: $redAcrossTop red pixels across the top", redAcrossTop < width / 3)
+            assertTrue("${method.label}: $redDownLeft red pixels down the left", redDownLeft < height / 3)
         }
     }
 
     @Test fun logicalColorsRoundTripThroughSavedRgbAndMetadata() {
-        val pixels = List(57_600) { Ink.entries[it % Ink.entries.size] }
-        val image = PreparedImage(Profile.SIX, pixels)
-        val output = ByteArrayOutputStream()
-        Gallery.metadata(image).store(output, null)
-        val metadata = Properties().apply { load(ByteArrayInputStream(output.toByteArray())) }
-        val restored = PreparedImage.fromRgb(image.profile, image.rgbPixels(), Gallery.storedColors(metadata, image.profile))
-        assertEquals(pixels, restored.pixels)
-        assertThrows(IllegalArgumentException::class.java) { Gallery.storedColors(metadata, Profile.FOUR) }
+        val profiles = listOf(Profile.SIX, Profile.EINKY_3S)
+        for (target in profiles) {
+            val pixels = List(target.pixelCount) { Ink.entries[it % Ink.entries.size] }
+            val image = PreparedImage(target, pixels)
+            val output = ByteArrayOutputStream()
+            Gallery.metadata(image).store(output, null)
+            val metadata = Properties().apply { load(ByteArrayInputStream(output.toByteArray())) }
+            val restored = PreparedImage.fromRgb(image.profile, image.rgbPixels(), Gallery.storedColors(metadata, image.profile))
+            assertEquals(pixels, restored.pixels)
+            assertThrows(IllegalArgumentException::class.java) { Gallery.storedColors(metadata, Profile.FOUR) }
+        }
     }
 }
