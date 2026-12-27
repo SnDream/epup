@@ -489,6 +489,73 @@ internal object ImagePreparation {
         return PreparedImage(profile, output)
     }
 
+    // Continuous-tone preview of the source after the current geometry only: the
+    // same crop/resize/fit selection and centering offset as prepare(), but no colour
+    // adjustments and no ink reduction. Returned ARGB pixels cover the visible area.
+    fun previewRgb(
+        source: IntArray,
+        width: Int,
+        height: Int,
+        profile: Profile,
+        resize: Resize,
+        crop: CropRegion? = null,
+        offset: ImageOffset = ImageOffset(),
+    ): IntArray {
+        require(width > 0 && height > 0 && source.size == width * height)
+        val visible = profile.visibleArea
+        val targetWidth = visible.width
+        val targetHeight = visible.height
+        val targetAspect = targetWidth.toDouble() / targetHeight
+        val region =
+            when (resize) {
+                Resize.CROP -> CropRegion.centered(width, height, targetAspect)
+                Resize.ADJUST -> crop ?: CropRegion.centered(width, height, targetAspect)
+                Resize.FIT, Resize.STRETCH -> null
+            }
+        val fitScale = minOf(targetWidth.toDouble() / width, targetHeight.toDouble() / height)
+        val scaledWidth = if (resize == Resize.FIT) (width * fitScale).roundToInt().coerceAtLeast(1) else targetWidth
+        val scaledHeight = if (resize == Resize.FIT) (height * fitScale).roundToInt().coerceAtLeast(1) else targetHeight
+        val left = Math.floorDiv(targetWidth - scaledWidth, 2)
+        val top = Math.floorDiv(targetHeight - scaledHeight, 2)
+        val columns = if (region == null) left until left + scaledWidth else cropContent(region.left, region.width, width, targetWidth)
+        val rows = if (region == null) top until top + scaledHeight else cropContent(region.top, region.height, height, targetHeight)
+        val active = IntArray(targetWidth * targetHeight) { 0xffffffff.toInt() }
+        for (y in rows) {
+            for (x in columns) {
+                val sx =
+                    if (region == null) {
+                        (x - left + 0.5) * width / scaledWidth
+                    } else {
+                        region.left + (x + 0.5) * region.width / targetWidth
+                    }
+                val sy =
+                    if (region == null) {
+                        (y - top + 0.5) * height / scaledHeight
+                    } else {
+                        region.top + (y + 0.5) * region.height / targetHeight
+                    }
+                active[y * targetWidth + x] =
+                    sample(
+                        source,
+                        width,
+                        height,
+                        (sx - 0.5).coerceIn(0.0, width - 1.0),
+                        (sy - 0.5).coerceIn(0.0, height - 1.0),
+                    )
+            }
+        }
+        val output = IntArray(targetWidth * targetHeight) { 0xffffffff.toInt() }
+        for (y in 0 until targetHeight) {
+            val sourceY = y - offset.y
+            if (sourceY !in 0 until targetHeight) continue
+            for (x in 0 until targetWidth) {
+                val sourceX = x - offset.x
+                if (sourceX in 0 until targetWidth) output[y * targetWidth + x] = active[sourceY * targetWidth + sourceX]
+            }
+        }
+        return output
+    }
+
     private fun cropContent(
         offset: Double,
         regionExtent: Double,

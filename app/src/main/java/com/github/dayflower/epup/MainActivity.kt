@@ -125,6 +125,7 @@ class MainActivity : Activity() {
     private var refreshEstimate = 0L
     private lateinit var content: LinearLayout
     private lateinit var footer: LinearLayout
+    private var editPreviewHost: LinearLayout? = null
     private var transferLabel: TextView? = null
     private var transferBar: ProgressBar? = null
     private var nightMode = false
@@ -641,14 +642,40 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(16), 0, dp(16), dp(8))
             }
-        val body =
-            if (screen == Screen.GALLERY) {
-                content
-            } else {
-                ScrollView(this).apply {
-                    isFillViewport = true
-                    addView(content)
-                }
+        editPreviewHost = null
+        val body: View =
+            when (screen) {
+                Screen.GALLERY -> content
+                Screen.EDIT ->
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        val previews =
+                            LinearLayout(this@MainActivity).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.CENTER
+                                setPadding(dp(8), dp(4), dp(8), dp(4))
+                            }
+                        editPreviewHost = previews
+                        addView(
+                            previews,
+                            LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ),
+                        )
+                        addView(
+                            ScrollView(this@MainActivity).apply {
+                                isFillViewport = true
+                                addView(content)
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+                        )
+                    }
+                else ->
+                    ScrollView(this).apply {
+                        isFillViewport = true
+                        addView(content)
+                    }
             }
         outer.addView(body, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         outer.setOnApplyWindowInsetsListener { view, insets ->
@@ -673,7 +700,10 @@ class MainActivity : Activity() {
             Screen.IDENTIFY -> renderIdentification()
             Screen.GALLERY -> renderGallery()
             Screen.DETAIL -> renderDetail()
-            Screen.EDIT -> renderEditor()
+            Screen.EDIT -> {
+                renderEditPreviews()
+                renderEditor()
+            }
             Screen.CROP -> renderCrop()
             Screen.SETTINGS -> renderSettings()
             Screen.TRANSFER -> renderTransfer()
@@ -819,8 +849,56 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderEditPreviews() {
+        val host = editPreviewHost ?: return
+        host.removeAllViews()
+        val photo = source
+        val image = prepared
+        if (photo == null || image == null) {
+            host.visibility = View.GONE
+            return
+        }
+        host.visibility = View.VISIBLE
+        val profile = image.profile
+        val pixels = IntArray(photo.width * photo.height)
+        photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
+        val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop, imageOffset)
+        val bounds = profile.visibleArea
+        val originalBitmap = Bitmap.createBitmap(original, bounds.width, bounds.height, Bitmap.Config.ARGB_8888)
+        val reducedBitmap = image.visibleBitmap()
+        for ((title, bitmap) in listOf("Original" to originalBitmap, "Reduction: ${reduction.label}" to reducedBitmap)) {
+            host.addView(
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4), 0, dp(4), 0)
+                    addView(
+                        TextView(this@MainActivity).apply {
+                            text = title
+                            textSize = 14f
+                            gravity = Gravity.CENTER
+                            setTextColor(getColor(R.color.body_text))
+                            maxLines = 2
+                            minHeight = dp(40)
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)),
+                    )
+                    addView(
+                        ImageView(this@MainActivity).apply {
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setBackgroundColor(getColor(R.color.gallery_tile_background))
+                            contentDescription = title
+                            setImageBitmap(bitmap)
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190)),
+                    )
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+        }
+    }
+
     private fun renderEditor() {
-        prepared?.let(::preview)
         if (source == null) {
             if (!working) footer.addPrimary("Choose another photo", action = ::pickPhoto)
             return

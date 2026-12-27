@@ -469,4 +469,19 @@ class ImagePreparationTest {
         assertEquals(12.0 - region.left - region.width, mirrored.left, 0.0)
         assertEquals(region, mirrored.mirroredHorizontally(12))
     }
+
+    @Test fun originalPreviewKeepsContinuousColoursAndFollowsTheCenteringOffset() {
+        val target = Profile.EINKY_3S
+        val bounds = target.visibleArea
+        val orange = 0xffc86432.toInt()
+        val preview = ImagePreparation.previewRgb(intArrayOf(orange), 1, 1, target, Resize.STRETCH)
+        assertEquals(bounds.width * bounds.height, preview.size)
+        assertTrue(preview.all { it == orange })
+
+        val shifted = ImagePreparation.previewRgb(intArrayOf(orange), 1, 1, target, Resize.STRETCH, offset = ImageOffset(2, 3))
+        assertEquals(0xffffffff.toInt(), shifted[0])
+        assertEquals(0xffffffff.toInt(), shifted[3 * bounds.width + 1])
+        assertEquals(orange, shifted[3 * bounds.width + 2])
+        assertEquals(orange, shifted[bounds.height * bounds.width - 1])
+    }
 }
