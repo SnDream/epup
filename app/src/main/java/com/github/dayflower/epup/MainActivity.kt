@@ -79,6 +79,7 @@ class MainActivity : Activity() {
         val entry: GalleryEntry,
         val image: PreparedImage,
         val reduction: Reduction?,
+        val original: Bitmap?,
     )
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -106,7 +107,6 @@ class MainActivity : Activity() {
     private var showReductionOptions = false
     private var showAdjustments = false
     private var adjustments = ImageAdjustments()
-    private var showCentering = false
     private var imageOffset = ImageOffset()
     private var showTagDetails = false
     private var saveFailed = false
@@ -454,7 +454,6 @@ class MainActivity : Activity() {
         showReductionOptions = false
         showAdjustments = false
         adjustments = ImageAdjustments()
-        showCentering = false
         saveFailed = false
     }
 
@@ -483,11 +482,9 @@ class MainActivity : Activity() {
         val region = requestedCrop.takeIf { uri == null }
         val reductionMode = reduction
         val options = reductionOptions
-        val offset = imageOffset
         val adjustmentValues = adjustments
         working = true
         saveFailed = false
-        notice = "Preparing image…"
         render()
         worker.execute {
             val result =
@@ -525,7 +522,6 @@ class MainActivity : Activity() {
                                 reductionMode,
                                 options,
                                 region,
-                                offset,
                                 adjustmentValues,
                             )
                     } catch (e: Exception) {
@@ -557,7 +553,6 @@ class MainActivity : Activity() {
         resizeMode: Resize,
         options: ReductionOptions,
         region: CropRegion?,
-        offset: ImageOffset,
         adjustmentValues: ImageAdjustments,
     ): Map<Reduction, PreparedImage> {
         val pixels = IntArray(photo.width * photo.height)
@@ -573,7 +568,6 @@ class MainActivity : Activity() {
                 method,
                 options,
                 region,
-                offset,
                 adjustmentValues,
             )
         }
@@ -586,7 +580,6 @@ class MainActivity : Activity() {
         val resizeMode = resize
         val options = reductionOptions
         val region = crop
-        val offset = imageOffset
         val adjustmentValues = adjustments
         val default = reduction
         working = true
@@ -596,8 +589,11 @@ class MainActivity : Activity() {
         worker.execute {
             val result =
                 runCatching {
-                    val variants = renderVariants(photo, profile, palette.keys, resizeMode, options, region, offset, adjustmentValues)
-                    gallery.save(variants, default)
+                    val variants = renderVariants(photo, profile, palette.keys, resizeMode, options, region, adjustmentValues)
+                    val pixels = IntArray(photo.width * photo.height)
+                    photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
+                    val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resizeMode, region)
+                    gallery.save(variants, default, original)
                 }
             finishWork {
                 result
@@ -623,14 +619,13 @@ class MainActivity : Activity() {
         val resizeMode = resize
         val options = reductionOptions
         val region = crop
-        val offset = imageOffset
         val adjustmentValues = adjustments
         val current = reduction
         working = true
         notice = "Rendering all reduction variants…"
         render()
         worker.execute {
-            val result = runCatching { renderVariants(photo, profile, palette.keys, resizeMode, options, region, offset, adjustmentValues) }
+            val result = runCatching { renderVariants(photo, profile, palette.keys, resizeMode, options, region, adjustmentValues) }
             finishWork {
                 result
                     .onSuccess { variants ->
@@ -663,7 +658,7 @@ class MainActivity : Activity() {
                     .onSuccess { variants ->
                         notice = ""
                         showReductionChooser(variants, selection.reduction) { reduction, image ->
-                            selected = Selection(selection.entry, image, reduction)
+                            selected = Selection(selection.entry, image, reduction, selection.original)
                             render()
                         }
                     }.onFailure { notice = "Could not load reductions. ${it.message.orEmpty()}" }
@@ -677,58 +672,61 @@ class MainActivity : Activity() {
         onChoose: (Reduction, PreparedImage) -> Unit,
     ) {
         var dialog: AlertDialog? = null
-        val strip =
+        val root =
             LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(6), dp(6), dp(6), dp(6))
             }
-        for ((variant, image) in variants) {
-            val chosen = variant == current
-            strip.addView(
-                LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(6), dp(4), dp(6), dp(4))
-                    addView(
-                        TextView(this@MainActivity).apply {
-                            text = if (chosen) "✓ ${variant.label}" else variant.label
-                            textSize = 14f
-                            gravity = Gravity.CENTER
-                            setTextColor(getColor(if (chosen) R.color.gallery_tile_accent else R.color.body_text))
-                            maxLines = 2
-                            minHeight = dp(40)
-                        },
-                        LinearLayout.LayoutParams(dp(150), dp(40)),
-                    )
-                    addView(
-                        ImageView(this@MainActivity).apply {
-                            scaleType = ImageView.ScaleType.FIT_CENTER
-                            contentDescription = "Reduction preview: ${variant.label}"
-                            setBackgroundColor(getColor(R.color.gallery_tile_background))
-                            setImageBitmap(image.visibleBitmap())
-                        },
-                        LinearLayout.LayoutParams(dp(150), dp(200)),
-                    )
-                    setOnClickListener {
-                        dialog?.dismiss()
-                        onChoose(variant, image)
-                    }
-                },
-            )
+        for (row in variants.entries.chunked(2)) {
+            val rowView = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((variant, image) in row) {
+                val chosen = variant == current
+                rowView.addView(
+                    LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        setPadding(dp(4), dp(4), dp(4), dp(4))
+                        addView(
+                            TextView(this@MainActivity).apply {
+                                text = if (chosen) "✓ ${variant.label}" else variant.label
+                                textSize = 14f
+                                gravity = Gravity.CENTER
+                                setTextColor(getColor(if (chosen) R.color.gallery_tile_accent else R.color.body_text))
+                                maxLines = 1
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)),
+                        )
+                        addView(
+                            ImageView(this@MainActivity).apply {
+                                scaleType = ImageView.ScaleType.FIT_CENTER
+                                contentDescription = "Reduction preview: ${variant.label}"
+                                setBackgroundColor(getColor(R.color.gallery_tile_background))
+                                setImageBitmap(image.visibleBitmap())
+                            },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+                        )
+                        setOnClickListener {
+                            dialog?.dismiss()
+                            onChoose(variant, image)
+                        }
+                    },
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
+                )
+            }
+            repeat(2 - row.size) {
+                rowView.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            }
+            root.addView(rowView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        val scroll =
-            android.widget.HorizontalScrollView(this).apply {
-                isHorizontalScrollBarEnabled = true
-                addView(strip)
-            }
         dialog =
             AlertDialog
                 .Builder(this)
                 .setTitle("All reduction previews")
-                .setView(scroll)
+                .setView(root)
                 .setNegativeButton("Close", null)
                 .create()
         dialog.show()
+        dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
     }
 
     private fun selectImage(entry: GalleryEntry) {
@@ -740,27 +738,36 @@ class MainActivity : Activity() {
             val result =
                 runCatching {
                     val reduction = gallery.defaultReduction(entry)
-                    reduction to gallery.load(entry, profile, reduction)
+                    Triple(reduction, gallery.load(entry, profile, reduction), gallery.loadOriginal(entry, profile))
                 }
             finishWork {
                 result
-                    .onSuccess { (reduction, image) ->
-                        selected = Selection(entry, image, reduction)
+                    .onSuccess { (reduction, image, original) ->
+                        selected?.original?.recycle()
+                        selected = Selection(entry, image, reduction, original)
                         navigate(Screen.DETAIL)
                     }.onFailure { notice = "Could not load the saved image. ${it.message.orEmpty()}" }
             }
         }
     }
 
-    private fun prepareUpload(image: PreparedImage) {
+    private fun prepareUpload(selection: Selection) {
         val active = keychain ?: return
+        val image = selection.image
         val setting = policy
+        val offset = imageOffset
         refreshEstimate = getPreferences(MODE_PRIVATE).getLong(refreshKey(image.profile), 0)
         working = true
         uploadState = UploadState.Preparing
         navigate(Screen.TRANSFER)
         worker.execute {
-            val result = runCatching { Transfer.prepare(image, active, setting) }
+            val result =
+                runCatching {
+                    val overscan =
+                        gallery.loadOverscan(selection.entry, image.profile, selection.reduction)
+                            ?: OverscanImage.fromPrepared(image)
+                    Transfer.prepare(overscan.frame(offset), active, setting)
+                }
             finishWork {
                 result
                     .onSuccess {
@@ -1024,7 +1031,7 @@ class MainActivity : Activity() {
         val profile = image.profile
         val pixels = IntArray(photo.width * photo.height)
         photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
-        val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop, imageOffset)
+        val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop)
         val bounds = profile.visibleArea
         val originalBitmap = Bitmap.createBitmap(original, bounds.width, bounds.height, Bitmap.Config.ARGB_8888)
         val reducedBitmap = image.visibleBitmap()
@@ -1127,11 +1134,6 @@ class MainActivity : Activity() {
             render()
         }
         if (showAdjustments) renderAdjustments()
-        content.addButton(if (showCentering) "Hide centering" else "Centering", !working) {
-            showCentering = !showCentering
-            render()
-        }
-        if (showCentering) renderCentering()
         content.addButton("Preview all reductions", !working && prepared != null) {
             previewAllReductions()
         }
@@ -1197,25 +1199,18 @@ class MainActivity : Activity() {
             value = imageOffset.x,
             range = range,
             onChange = { imageOffset = imageOffset.copy(x = it) },
-            onFinished = {
-                saveOffset()
-                prepareImage()
-            },
+            onFinished = { saveOffset() },
         )
         signedSlider(
             title = "Vertical offset",
             value = imageOffset.y,
             range = range,
             onChange = { imageOffset = imageOffset.copy(y = it) },
-            onFinished = {
-                saveOffset()
-                prepareImage()
-            },
+            onFinished = { saveOffset() },
         )
         content.addButton("Reset centering", imageOffset.x != 0 || imageOffset.y != 0) {
             imageOffset = ImageOffset()
             saveOffset()
-            prepareImage()
         }
     }
 
@@ -1450,11 +1445,15 @@ class MainActivity : Activity() {
     private fun renderDetail() {
         val selection = selected ?: return
         val image = selection.image
-        preview(image)
-        label("Reduction: ${selection.reduction?.label ?: "Default"}")
+        val original = selection.original
+        if (original == null) {
+            preview(image)
+        } else {
+            previewPair(original, image.visibleBitmap(), "Reduction: ${selection.reduction?.label ?: "Default"}")
+        }
         val reason = keychain?.let { Transfer.blockedReason(it, image) }
         if (reason == null) {
-            footer.addPrimary("Transfer to keychain", !working) { prepareUpload(image) }
+            footer.addPrimary("Transfer to keychain", !working) { prepareUpload(selection) }
         } else {
             label(reason)
             footer.addPrimary("Read another tag", !working, ::startIdentification)
@@ -1529,6 +1528,9 @@ class MainActivity : Activity() {
             policy = LzoPolicy.entries[it]
             getPreferences(MODE_PRIVATE).edit().putString("lzoPolicy", policy.name).apply()
         }
+        heading("Image centering (write only)")
+        label("Shifts the written frame by at most ${ImageOffset.MAX_OFFSET}px. Image data and gallery previews do not change.")
+        renderCentering()
         heading("Display refresh")
         label("The transfer screen uses past refresh times to estimate progress.")
         val prefs = getPreferences(MODE_PRIVATE)
@@ -1567,7 +1569,7 @@ class MainActivity : Activity() {
                     footer.addButton("Back to image details", action = ::goBack)
                 } else {
                     selected?.let { selection ->
-                        footer.addPrimary("Retry transfer") { prepareUpload(selection.image) }
+                        footer.addPrimary("Retry transfer") { prepareUpload(selection) }
                     }
                 }
             }
@@ -1679,6 +1681,49 @@ class MainActivity : Activity() {
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)),
         )
+    }
+
+    private fun previewPair(
+        original: Bitmap,
+        reduced: Bitmap,
+        rightTitle: String,
+    ) {
+        val row =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+        for ((title, bitmap) in listOf("Original" to original, rightTitle to reduced)) {
+            row.addView(
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                    addView(
+                        TextView(this@MainActivity).apply {
+                            text = title
+                            textSize = 14f
+                            gravity = Gravity.CENTER
+                            setTextColor(getColor(R.color.body_text))
+                            maxLines = 2
+                            minHeight = dp(40)
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)),
+                    )
+                    addView(
+                        ImageView(this@MainActivity).apply {
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            setBackgroundColor(getColor(R.color.gallery_tile_background))
+                            contentDescription = title
+                            setImageBitmap(bitmap)
+                        },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230)),
+                    )
+                },
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+        }
+        content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     private fun heading(text: String) {

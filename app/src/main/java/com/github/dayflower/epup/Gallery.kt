@@ -45,11 +45,14 @@ internal class Gallery(
     fun save(
         images: Map<Reduction, PreparedImage>,
         default: Reduction,
+        original: IntArray,
     ): GalleryEntry {
         require(default in images)
         require(images.isNotEmpty() && images.keys.all { it in Reduction.entries })
         val profile = images.getValue(default).profile
         require(images.values.all { it.profile == profile })
+        val visible = profile.visibleArea
+        require(original.size == visible.width * visible.height)
         val parent = directory(profile)
         val id = UUID.randomUUID().toString()
         val staging = File(parent, ".$id")
@@ -68,6 +71,25 @@ internal class Gallery(
                     }
                     output.fd.sync()
                 }
+                val overscan = OverscanImage.fromPrepared(image)
+                File(staging, "write-${reduction.name}.png").outputStream().use { output ->
+                    val bitmap = Bitmap.createBitmap(overscan.rgbPixels(), overscan.width, overscan.height, Bitmap.Config.ARGB_8888)
+                    try {
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the write image." }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    output.fd.sync()
+                }
+            }
+            File(staging, "original.png").outputStream().use { output ->
+                val bitmap = Bitmap.createBitmap(original, visible.width, visible.height, Bitmap.Config.ARGB_8888)
+                try {
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the original preview." }
+                } finally {
+                    bitmap.recycle()
+                }
+                output.fd.sync()
             }
             val colors = images.values.flatMap { it.colors }.toSet()
             val properties = metadata(profile, colors, default, images.keys.toList())
@@ -157,6 +179,43 @@ internal class Gallery(
         properties(entry)
             .getProperty("defaultReduction")
             ?.let { name -> Reduction.entries.find { it.name == name } }
+
+    fun loadOriginal(
+        entry: GalleryEntry,
+        profile: Profile,
+    ): Bitmap? {
+        val file = File(entry.directory, "original.png")
+        if (!file.isFile) return null
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
+        val bounds = profile.visibleArea
+        require(bitmap.width == bounds.width && bitmap.height == bounds.height)
+        return bitmap
+    }
+
+    fun loadOverscan(
+        entry: GalleryEntry,
+        profile: Profile,
+        reduction: Reduction?,
+    ): OverscanImage? {
+        val properties = properties(entry)
+        val colors = storedColors(properties, profile)
+        val default = properties.getProperty("defaultReduction")?.let { name -> Reduction.entries.find { it.name == name } }
+        val actual = reduction ?: default ?: Reduction.NEAREST
+        val file = File(entry.directory, "write-${actual.name}.png")
+        if (!file.isFile) return null
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
+        val bleed = ImageOffset.MAX_OFFSET
+        val width = profile.width + bleed * 2
+        val height = profile.height + bleed * 2
+        try {
+            require(bitmap.width == width && bitmap.height == height)
+            val argb = IntArray(width * height)
+            bitmap.getPixels(argb, 0, width, 0, 0, width, height)
+            return OverscanImage(profile, argb.map { requireNotNull(colors[it]) { "The write image contains an unmapped colour." } })
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
     fun load(
         entry: GalleryEntry,

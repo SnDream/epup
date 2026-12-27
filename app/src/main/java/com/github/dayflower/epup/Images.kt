@@ -189,9 +189,8 @@ internal data class ReductionOptions(
     }
 }
 
-// Pixel nudge for centering artwork inside the visible panel aperture. Positive values
-// move the picture right/down; uncovered pixels are white. This is the complete saved
-// configuration: only the two offsets are needed, not a crop rectangle or scale.
+// Write-time centering offset. Positive values move the written picture right/down.
+// It is stored separately from image data and never changes edits or gallery previews.
 internal data class ImageOffset(
     val x: Int = 0,
     val y: Int = 0,
@@ -201,7 +200,62 @@ internal data class ImageOffset(
     }
 
     companion object {
-        const val MAX_OFFSET = 32
+        const val MAX_OFFSET = 10
+    }
+}
+
+// Converted pixels include a border of MAX_OFFSET pixels around the native frame.
+// Writing selects a native-size window shifted by the saved calibration offset, so
+// edge content remains available on the side exposed by the shift. Gallery previews
+// and editing always use the unshifted native frame.
+internal data class OverscanImage(
+    val profile: Profile,
+    val pixels: List<Ink>,
+) {
+    val bleed get() = ImageOffset.MAX_OFFSET
+
+    val width get() = profile.width + bleed * 2
+
+    val height get() = profile.height + bleed * 2
+
+    init {
+        require(pixels.size == width * height)
+        require(pixels.all { it in profile.fallback })
+    }
+
+    fun frame(offset: ImageOffset = ImageOffset()): PreparedImage {
+        val output = MutableList(profile.pixelCount) { Ink.WHITE }
+        for (y in 0 until profile.height) {
+            for (x in 0 until profile.width) {
+                val sourceX = bleed + x - offset.x
+                val sourceY = bleed + y - offset.y
+                output[y * profile.width + x] = pixels[sourceY * width + sourceX]
+            }
+        }
+        return PreparedImage(profile, output)
+    }
+
+    fun rgbPixels() = IntArray(pixels.size) { profile.argb(pixels[it]) }
+
+    companion object {
+        // Prepared pixels only contain image data inside the visible aperture. Extend
+        // the nearest visible edge outward through the hidden margin and bleed ring so
+        // a calibrated write window still has picture content on the newly exposed side.
+        fun fromPrepared(image: PreparedImage): OverscanImage {
+            val bleed = ImageOffset.MAX_OFFSET
+            val width = image.profile.width + bleed * 2
+            val height = image.profile.height + bleed * 2
+            val bounds = image.profile.visibleArea
+            val pixels =
+                MutableList(width * height) { index ->
+                    val storedX = index % width
+                    val storedY = index / width
+                    val x = (storedX - bleed).coerceIn(bounds.left, bounds.right - 1)
+                    val y = (storedY - bleed).coerceIn(bounds.top, bounds.bottom - 1)
+                    image.pixels[y * image.profile.width + x]
+                }
+            return OverscanImage(image.profile, pixels)
+        }
     }
 }
 
@@ -349,7 +403,6 @@ internal object ImagePreparation {
         reduction: Reduction,
         options: ReductionOptions = ReductionOptions(),
         crop: CropRegion? = null,
-        offset: ImageOffset = ImageOffset(),
         adjustments: ImageAdjustments = ImageAdjustments(),
     ): PreparedImage {
         require(width > 0 && height > 0 && source.size == width * height)
@@ -474,24 +527,17 @@ internal object ImagePreparation {
             }
         }
         val output = MutableList(profile.pixelCount) { Ink.WHITE }
-        // Apply the persisted centering nudge inside the visible aperture. Pixels
-        // shifted past the aperture are clipped; the uncovered edge is white.
         for (y in 0 until targetHeight) {
-            val sourceY = y - offset.y
-            if (sourceY !in 0 until targetHeight) continue
             val destinationOffset = (y + visible.top) * profile.width + visible.left
-            val sourceOffset = sourceY * targetWidth
-            for (x in 0 until targetWidth) {
-                val sourceX = x - offset.x
-                if (sourceX in 0 until targetWidth) output[destinationOffset + x] = active[sourceOffset + sourceX]
-            }
+            val sourceOffset = y * targetWidth
+            for (x in 0 until targetWidth) output[destinationOffset + x] = active[sourceOffset + x]
         }
         return PreparedImage(profile, output)
     }
 
     // Continuous-tone preview of the source after the current geometry only: the
-    // same crop/resize/fit selection and centering offset as prepare(), but no colour
-    // adjustments and no ink reduction. Returned ARGB pixels cover the visible area.
+    // same crop/resize/fit selection as prepare(), but no colour adjustments and no
+    // ink reduction. Returned ARGB pixels cover the visible area.
     fun previewRgb(
         source: IntArray,
         width: Int,
@@ -499,7 +545,6 @@ internal object ImagePreparation {
         profile: Profile,
         resize: Resize,
         crop: CropRegion? = null,
-        offset: ImageOffset = ImageOffset(),
     ): IntArray {
         require(width > 0 && height > 0 && source.size == width * height)
         val visible = profile.visibleArea
@@ -544,16 +589,7 @@ internal object ImagePreparation {
                     )
             }
         }
-        val output = IntArray(targetWidth * targetHeight) { 0xffffffff.toInt() }
-        for (y in 0 until targetHeight) {
-            val sourceY = y - offset.y
-            if (sourceY !in 0 until targetHeight) continue
-            for (x in 0 until targetWidth) {
-                val sourceX = x - offset.x
-                if (sourceX in 0 until targetWidth) output[y * targetWidth + x] = active[sourceY * targetWidth + sourceX]
-            }
-        }
-        return output
+        return active
     }
 
     private fun cropContent(

@@ -361,12 +361,11 @@ class ImagePreparationTest {
         }
     }
 
-    @Test fun centeringOffsetMovesReducedPixelsWithinTheVisibleAreaAndClipsAtEdges() {
+    @Test fun writeCalibrationShiftsTheOverscannedFrameWithoutChangingPreparedPixels() {
         val target = Profile.EINKY_3S
         val bounds = target.visibleArea
         val red = target.argb(Ink.RED)
-        val offset = ImageOffset(x = 5, y = -3)
-        val image =
+        val nominal =
             ImagePreparation.prepare(
                 intArrayOf(red),
                 1,
@@ -375,23 +374,25 @@ class ImagePreparationTest {
                 setOf(Ink.RED, Ink.WHITE),
                 Resize.STRETCH,
                 Reduction.NEAREST,
-                offset = offset,
             )
-        val expected =
-            List(target.pixelCount) { index ->
-                val x = index % target.width - bounds.left
-                val y = index / target.width - bounds.top
-                val sourceX = x - offset.x
-                val sourceY = y - offset.y
-                val destinationInside = x in 0 until bounds.width && y in 0 until bounds.height
-                val sourceInside = sourceX in 0 until bounds.width && sourceY in 0 until bounds.height
-                if (destinationInside && sourceInside) Ink.RED else Ink.WHITE
+        assertEquals(Ink.RED, nominal.pixels[bounds.top * target.width + bounds.left])
+        val overscan = OverscanImage.fromPrepared(nominal)
+        assertEquals(target.width + ImageOffset.MAX_OFFSET * 2, overscan.width)
+        assertEquals(target.height + ImageOffset.MAX_OFFSET * 2, overscan.height)
+        val frame = overscan.frame()
+        for (y in bounds.top until bounds.bottom) {
+            for (x in bounds.left until bounds.right) {
+                assertEquals(nominal.pixels[y * target.width + x], frame.pixels[y * target.width + x])
             }
-        assertEquals(expected, image.pixels)
-        assertEquals(Ink.RED, image.pixels[bounds.top * target.width + bounds.left + 5])
-        assertEquals(Ink.WHITE, image.pixels[bounds.top * target.width + bounds.left + 4])
-        assertEquals(Ink.WHITE, image.pixels[(bounds.top + 381) * target.width + bounds.left + 5])
-        assertEquals(ImageOffset(), ImageOffset(0, 0))
+        }
+
+        val offset = ImageOffset(x = 5, y = -3)
+        val written = overscan.frame(offset)
+        assertEquals(ImageOffset.MAX_OFFSET, 10)
+        assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left + 5])
+        assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left + 4])
+        assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left])
+        assertEquals(Ink.WHITE, nominal.pixels[(bounds.top - 3) * target.width + bounds.left])
         assertThrows(IllegalArgumentException::class.java) { ImageOffset(ImageOffset.MAX_OFFSET + 1, 0) }
     }
 
@@ -470,18 +471,13 @@ class ImagePreparationTest {
         assertEquals(region, mirrored.mirroredHorizontally(12))
     }
 
-    @Test fun originalPreviewKeepsContinuousColoursAndFollowsTheCenteringOffset() {
+    @Test fun originalPreviewKeepsContinuousColoursWithoutCalibration() {
         val target = Profile.EINKY_3S
         val bounds = target.visibleArea
         val orange = 0xffc86432.toInt()
         val preview = ImagePreparation.previewRgb(intArrayOf(orange), 1, 1, target, Resize.STRETCH)
         assertEquals(bounds.width * bounds.height, preview.size)
         assertTrue(preview.all { it == orange })
-
-        val shifted = ImagePreparation.previewRgb(intArrayOf(orange), 1, 1, target, Resize.STRETCH, offset = ImageOffset(2, 3))
-        assertEquals(0xffffffff.toInt(), shifted[0])
-        assertEquals(0xffffffff.toInt(), shifted[3 * bounds.width + 1])
-        assertEquals(orange, shifted[3 * bounds.width + 2])
-        assertEquals(orange, shifted[bounds.height * bounds.width - 1])
+        assertEquals(bounds.width * bounds.height, preview.size)
     }
 }
