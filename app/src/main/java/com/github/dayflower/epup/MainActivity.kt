@@ -151,7 +151,7 @@ class MainActivity : Activity() {
                         Profile.EINKY_3S -> R.raw.gallery_sample_einky3s
                     }
                 runCatching {
-                    gallery.installSample(profile) { resources.openRawResource(sample) }
+                    gallery.installStarterSample(profile) { resources.openRawResource(sample) }
                 }.onFailure { Log.w("epup", "Could not install the ${profile.name} gallery sample.", it) }
             }
         }
@@ -547,6 +547,21 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun frameOriginal(
+        preview: IntArray,
+        profile: Profile,
+    ): IntArray {
+        val visible = profile.visibleArea
+        require(preview.size == visible.width * visible.height)
+        val frame = IntArray(profile.pixelCount) { 0xffffffff.toInt() }
+        for (y in 0 until visible.height) {
+            val sourceOffset = y * visible.width
+            val destinationOffset = (y + visible.top) * profile.width + visible.left
+            for (x in 0 until visible.width) frame[destinationOffset + x] = preview[sourceOffset + x]
+        }
+        return frame
+    }
+
     private fun renderVariants(
         photo: Bitmap,
         profile: Profile,
@@ -593,8 +608,8 @@ class MainActivity : Activity() {
                     val variants = renderVariants(photo, profile, palette.keys, resizeMode, options, region, adjustmentValues)
                     val pixels = IntArray(photo.width * photo.height)
                     photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
-                    val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resizeMode, region)
-                    gallery.save(variants, default, original)
+                    val preview = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resizeMode, region)
+                    gallery.save(variants, default, frameOriginal(preview, profile))
                 }
             finishWork {
                 result
@@ -704,7 +719,7 @@ class MainActivity : Activity() {
                                 scaleType = ImageView.ScaleType.FIT_CENTER
                                 contentDescription = "Reduction preview: ${variant.label}"
                                 setBackgroundColor(getColor(R.color.gallery_tile_background))
-                                setImageBitmap(image.visibleBitmap())
+                                setImageBitmap(image.bitmap())
                             },
                             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                         )
@@ -1032,10 +1047,9 @@ class MainActivity : Activity() {
         val profile = image.profile
         val pixels = IntArray(photo.width * photo.height)
         photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
-        val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop)
-        val bounds = profile.visibleArea
-        val originalBitmap = Bitmap.createBitmap(original, bounds.width, bounds.height, Bitmap.Config.ARGB_8888)
-        val reducedBitmap = image.visibleBitmap()
+        val original = frameOriginal(ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop), profile)
+        val originalBitmap = Bitmap.createBitmap(original, profile.width, profile.height, Bitmap.Config.ARGB_8888)
+        val reducedBitmap = image.bitmap()
         for ((title, bitmap) in listOf("Original" to originalBitmap, "Reduction: ${reduction.label}" to reducedBitmap)) {
             host.addView(
                 LinearLayout(this).apply {
@@ -1450,7 +1464,7 @@ class MainActivity : Activity() {
         if (original == null) {
             preview(image)
         } else {
-            previewPair(original, image.visibleBitmap(), "Reduction: ${selection.reduction?.label ?: "Default"}")
+            previewPair(original, image.bitmap(), "Reduction: ${selection.reduction?.label ?: "Default"}")
         }
         val reason = keychain?.let { Transfer.blockedReason(it, image) }
         if (reason == null) {
@@ -1678,7 +1692,7 @@ class MainActivity : Activity() {
             ImageView(this).apply {
                 contentDescription = "Image preview in the visible display area"
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageBitmap(image.visibleBitmap())
+                setImageBitmap(image.bitmap())
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)),
         )

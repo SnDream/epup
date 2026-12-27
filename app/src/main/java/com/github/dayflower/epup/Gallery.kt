@@ -10,16 +10,6 @@ import java.util.UUID
 
 internal fun PreparedImage.bitmap(): Bitmap = Bitmap.createBitmap(rgbPixels(), profile.width, profile.height, Bitmap.Config.ARGB_8888)
 
-// Preview only the part of the native frame that the housing leaves visible.
-internal fun PreparedImage.visibleBitmap(): Bitmap {
-    val full = bitmap()
-    val bounds = profile.visibleArea
-    if (bounds.left == 0 && bounds.top == 0 && bounds.right == profile.width && bounds.bottom == profile.height) return full
-    val visible = Bitmap.createBitmap(full, bounds.left, bounds.top, bounds.width, bounds.height)
-    full.recycle()
-    return visible
-}
-
 internal data class GalleryEntry(
     val directory: File,
     val savedAt: Long,
@@ -46,15 +36,20 @@ internal class Gallery(
         images: Map<Reduction, PreparedImage>,
         default: Reduction,
         original: IntArray,
+    ): GalleryEntry = saveEntry(UUID.randomUUID().toString(), images, default, original)
+
+    private fun saveEntry(
+        id: String,
+        images: Map<Reduction, PreparedImage>,
+        default: Reduction,
+        original: IntArray,
     ): GalleryEntry {
         require(default in images)
         require(images.isNotEmpty() && images.keys.all { it in Reduction.entries })
         val profile = images.getValue(default).profile
         require(images.values.all { it.profile == profile })
-        val visible = profile.visibleArea
-        require(original.size == visible.width * visible.height)
+        require(original.size == profile.pixelCount)
         val parent = directory(profile)
-        val id = UUID.randomUUID().toString()
         val staging = File(parent, ".$id")
         val target = File(parent, id)
         check(staging.mkdirs()) { "Could not create the gallery entry." }
@@ -83,7 +78,7 @@ internal class Gallery(
                 }
             }
             File(staging, "original.png").outputStream().use { output ->
-                val bitmap = Bitmap.createBitmap(original, visible.width, visible.height, Bitmap.Config.ARGB_8888)
+                val bitmap = Bitmap.createBitmap(original, profile.width, profile.height, Bitmap.Config.ARGB_8888)
                 try {
                     check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the original preview." }
                 } finally {
@@ -101,6 +96,34 @@ internal class Gallery(
             return GalleryEntry(target, target.lastModified())
         } finally {
             if (staging.exists()) staging.deleteRecursively()
+        }
+    }
+
+    // Seed the built-in picture through the same structure as an edited save:
+    // Original and every reduction variant are the supplied sample itself.
+    fun installStarterSample(
+        profile: Profile,
+        openPng: () -> InputStream,
+    ) {
+        synchronized(sampleLock) {
+            val parent = directory(profile)
+            val target = File(parent, SAMPLE_ID)
+            if (deletedDirectory(target).exists()) return
+            // The built-in entry is generated data, not user content. Rebuild it so an
+            // older incomplete seed cannot leave the default picture on a fallback path.
+            if (target.exists()) target.deleteRecursively()
+            val bitmap = requireNotNull(openPng().use { BitmapFactory.decodeStream(it) }) { "Could not decode the starter sample." }
+            try {
+                require(bitmap.width == profile.width && bitmap.height == profile.height)
+                val pixels = IntArray(profile.pixelCount)
+                bitmap.getPixels(pixels, 0, profile.width, 0, 0, profile.width, profile.height)
+                val colors = profile.fallback.keys.associateBy { profile.argb(it) }
+                val image = PreparedImage.fromRgb(profile, pixels, colors)
+                val variants = Reduction.entries.associateWith { image }
+                saveEntry(SAMPLE_ID, variants, Reduction.NEAREST, image.rgbPixels())
+            } finally {
+                bitmap.recycle()
+            }
         }
     }
 
@@ -187,8 +210,7 @@ internal class Gallery(
         val file = File(entry.directory, "original.png")
         if (!file.isFile) return null
         val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
-        val bounds = profile.visibleArea
-        require(bitmap.width == bounds.width && bitmap.height == bounds.height)
+        require(bitmap.width == profile.width && bitmap.height == profile.height)
         return bitmap
     }
 
