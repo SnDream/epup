@@ -4,6 +4,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -202,6 +203,46 @@ internal data class ImageOffset(
     }
 }
 
+// Per-image colour controls applied to sampled RGB before mapping to panel inks.
+// Only three parameters are supported: tonal levels (midtone gamma), brightness,
+// and saturation. Zero is neutral for every parameter.
+internal data class ImageAdjustments(
+    val levels: Int = 0,
+    val brightness: Int = 0,
+    val saturation: Int = 0,
+) {
+    init {
+        require(levels in -100..100)
+        require(brightness in -100..100)
+        require(saturation in -100..100)
+    }
+
+    val isNeutral get() = this == ImageAdjustments()
+
+    fun apply(argb: Int): Int {
+        if (isNeutral) return argb
+
+        // Levels is a midtone gamma curve. Positive values lift midtones and
+        // negative values deepen them; pure black and white remain fixed.
+        val exponent = 2.0.pow(-levels / 100.0)
+        val brightnessOffset = brightness * 255.0 / 100.0
+        val saturationScale = (100.0 + saturation) / 100.0
+        val source = IntArray(3) { channel -> (argb ushr (16 - channel * 8)) and 0xff }
+        val worked =
+            DoubleArray(3) { channel ->
+                val normalized = source[channel] / 255.0
+                val leveled = 255.0 * normalized.pow(exponent)
+                (leveled + brightnessOffset).coerceIn(0.0, 255.0)
+            }
+        val luma = 0.2126 * worked[0] + 0.7152 * worked[1] + 0.0722 * worked[2]
+        val output =
+            IntArray(3) { channel ->
+                (luma + (worked[channel] - luma) * saturationScale).roundToInt().coerceIn(0, 255)
+            }
+        return (0xff shl 24) or (output[0] shl 16) or (output[1] shl 8) or output[2]
+    }
+}
+
 private fun bayerRanks(side: Int): IntArray {
     if (side == 1) return intArrayOf(0)
     val half = side / 2
@@ -307,6 +348,7 @@ internal object ImagePreparation {
         options: ReductionOptions = ReductionOptions(),
         crop: CropRegion? = null,
         offset: ImageOffset = ImageOffset(),
+        adjustments: ImageAdjustments = ImageAdjustments(),
     ): PreparedImage {
         require(width > 0 && height > 0 && source.size == width * height)
         require(Ink.WHITE in palette && profile.fallback.keys.containsAll(palette))
@@ -361,7 +403,7 @@ internal object ImagePreparation {
                     } else {
                         region.top + (y + 0.5) * region.height / targetHeight
                     }
-                intermediate[y * targetWidth + x] =
+                val sampled =
                     sample(
                         source,
                         width,
@@ -369,6 +411,7 @@ internal object ImagePreparation {
                         (sx - 0.5).coerceIn(0.0, width - 1.0),
                         (sy - 0.5).coerceIn(0.0, height - 1.0),
                     )
+                intermediate[y * targetWidth + x] = adjustments.apply(sampled)
             }
         }
 

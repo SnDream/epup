@@ -421,4 +421,40 @@ class ImagePreparationTest {
             }
         assertEquals(expected, image.pixels)
     }
+
+    @Test fun levelsBrightnessAndSaturationAdjustRgbBeforeReduction() {
+        val gray = 0xff808080.toInt()
+        val warm = 0xffc86432.toInt()
+        assertEquals(gray, ImageAdjustments().apply(gray))
+        assertEquals(0xffb3b3b3.toInt(), ImageAdjustments(brightness = 20).apply(gray))
+        assertEquals(0xff4d4d4d.toInt(), ImageAdjustments(brightness = -20).apply(gray))
+        assertEquals(0xff808080.toInt(), ImageAdjustments(levels = 100).apply(0xff404040.toInt()))
+        assertEquals(0xff101010.toInt(), ImageAdjustments(levels = -100).apply(0xff404040.toInt()))
+        assertEquals(0xff767676.toInt(), ImageAdjustments(saturation = -100).apply(warm))
+        assertEquals(0xffff5200.toInt(), ImageAdjustments(saturation = 100).apply(warm))
+        assertThrows(IllegalArgumentException::class.java) { ImageAdjustments(levels = 101) }
+        assertThrows(IllegalArgumentException::class.java) { ImageAdjustments(brightness = -101) }
+        assertThrows(IllegalArgumentException::class.java) { ImageAdjustments(saturation = 101) }
+    }
+
+    @Test fun appliesColourAdjustmentsBeforeNearestColorReduction() {
+        val gray = intArrayOf(0xff808080.toInt())
+        val palette = setOf(Ink.BLACK, Ink.WHITE)
+
+        fun prepare(adjustments: ImageAdjustments) =
+            ImagePreparation.prepare(
+                gray,
+                1,
+                1,
+                profile,
+                palette,
+                Resize.STRETCH,
+                Reduction.NEAREST,
+                adjustments = adjustments,
+            )
+
+        // Mid-gray maps to the darker ink; brightening it by 20% crosses to white first.
+        assertEquals(Ink.BLACK, prepare(ImageAdjustments()).pixels.first())
+        assertEquals(Ink.WHITE, prepare(ImageAdjustments(brightness = 20)).pixels.first())
+    }
 }

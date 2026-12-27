@@ -102,6 +102,8 @@ class MainActivity : Activity() {
     private var crop: CropRegion? = null
     private var cropDraft: CropRegion? = null
     private var showReductionOptions = false
+    private var showAdjustments = false
+    private var adjustments = ImageAdjustments()
     private var showCentering = false
     private var imageOffset = ImageOffset()
     private var showTagDetails = false
@@ -447,6 +449,8 @@ class MainActivity : Activity() {
         cropDraft = null
         resize = Resize.CROP
         showReductionOptions = false
+        showAdjustments = false
+        adjustments = ImageAdjustments()
         showCentering = false
         saveFailed = false
     }
@@ -477,6 +481,7 @@ class MainActivity : Activity() {
         val reductionMode = reduction
         val options = reductionOptions
         val offset = imageOffset
+        val adjustmentValues = adjustments
         working = true
         saveFailed = false
         notice = "Preparing image…"
@@ -518,6 +523,7 @@ class MainActivity : Activity() {
                                 options,
                                 region,
                                 offset,
+                                adjustmentValues,
                             )
                     } catch (e: Exception) {
                         if (uri != null) bitmap.recycle()
@@ -875,6 +881,11 @@ class MainActivity : Activity() {
             }
             if (showReductionOptions) renderReductionOptions()
         }
+        content.addButton(if (showAdjustments) "Hide image adjustments" else "Image adjustments", !working) {
+            showAdjustments = !showAdjustments
+            render()
+        }
+        if (showAdjustments) renderAdjustments()
         content.addButton(if (showCentering) "Hide centering" else "Centering", !working) {
             showCentering = !showCentering
             render()
@@ -883,6 +894,32 @@ class MainActivity : Activity() {
         val image = prepared
         footer.addPrimary(if (saveFailed) "Retry save" else "Save to gallery", !working && image != null) {
             image?.let(::saveImage)
+        }
+    }
+
+    private fun renderAdjustments() {
+        label("Colour controls are applied to the sampled image before the panel palette reduction.").textSize = 14f
+        signedSlider(
+            title = "Levels",
+            value = adjustments.levels,
+            range = -100..100,
+            onChange = { adjustments = adjustments.copy(levels = it) },
+        )
+        signedSlider(
+            title = "Brightness",
+            value = adjustments.brightness,
+            range = -100..100,
+            onChange = { adjustments = adjustments.copy(brightness = it) },
+        )
+        signedSlider(
+            title = "Saturation",
+            value = adjustments.saturation,
+            range = -100..100,
+            onChange = { adjustments = adjustments.copy(saturation = it) },
+        )
+        content.addButton("Reset adjustments", adjustments != ImageAdjustments()) {
+            adjustments = ImageAdjustments()
+            prepareImage()
         }
     }
 
