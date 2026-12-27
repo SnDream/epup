@@ -42,15 +42,45 @@ internal class Gallery(
             }.map { GalleryEntry(it, it.lastModified()) }
             .sortedByDescending { it.savedAt }
 
-    fun save(image: PreparedImage): GalleryEntry =
-        publish(directory(image.profile), UUID.randomUUID().toString(), metadata(image)) { output ->
-            val bitmap = image.bitmap()
-            try {
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the PNG." }
-            } finally {
-                bitmap.recycle()
+    fun save(
+        images: Map<Reduction, PreparedImage>,
+        default: Reduction,
+    ): GalleryEntry {
+        require(default in images)
+        require(images.isNotEmpty() && images.keys.all { it in Reduction.entries })
+        val profile = images.getValue(default).profile
+        require(images.values.all { it.profile == profile })
+        val parent = directory(profile)
+        val id = UUID.randomUUID().toString()
+        val staging = File(parent, ".$id")
+        val target = File(parent, id)
+        check(staging.mkdirs()) { "Could not create the gallery entry." }
+        try {
+            for (reduction in Reduction.entries) {
+                val image = images[reduction] ?: continue
+                val name = if (reduction == default) "image.png" else "image-${reduction.name}.png"
+                File(staging, name).outputStream().use { output ->
+                    val bitmap = image.bitmap()
+                    try {
+                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the PNG." }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    output.fd.sync()
+                }
             }
+            val colors = images.values.flatMap { it.colors }.toSet()
+            val properties = metadata(profile, colors, default, images.keys.toList())
+            File(staging, "image.properties").outputStream().use {
+                properties.store(it, null)
+                it.fd.sync()
+            }
+            check(staging.renameTo(target)) { "Could not publish the gallery entry." }
+            return GalleryEntry(target, target.lastModified())
+        } finally {
+            if (staging.exists()) staging.deleteRecursively()
         }
+    }
 
     fun installSample(
         profile: Profile,
@@ -108,16 +138,44 @@ internal class Gallery(
         return true
     }
 
+    private fun properties(entry: GalleryEntry) =
+        Properties().apply {
+            File(entry.directory, "image.properties").inputStream().use(::load)
+        }
+
+    fun reductions(entry: GalleryEntry): List<Reduction> {
+        val names =
+            properties(entry)
+                .getProperty("variants")
+                .orEmpty()
+                .split(',')
+                .toSet()
+        return Reduction.entries.filter { it.name in names }
+    }
+
+    fun defaultReduction(entry: GalleryEntry): Reduction? =
+        properties(entry)
+            .getProperty("defaultReduction")
+            ?.let { name -> Reduction.entries.find { it.name == name } }
+
     fun load(
         entry: GalleryEntry,
         profile: Profile,
+        reduction: Reduction? = null,
     ): PreparedImage {
-        val properties =
-            Properties().apply {
-                File(entry.directory, "image.properties").inputStream().use(::load)
-            }
+        val properties = properties(entry)
         val colors = storedColors(properties, profile)
-        val bitmap = requireNotNull(BitmapFactory.decodeFile(entry.png.path))
+        val default = properties.getProperty("defaultReduction")?.let { name -> Reduction.entries.find { it.name == name } }
+        val actual = reduction ?: default
+        require(actual == null || actual.name in properties.getProperty("variants").orEmpty().split(','))
+        val file =
+            if (actual == null || actual == default) {
+                entry.png
+            } else {
+                File(entry.directory, "image-${actual.name}.png")
+            }
+        require(file.isFile) { "The saved reduction variant is missing." }
+        val bitmap = requireNotNull(BitmapFactory.decodeFile(file.path))
         try {
             require(bitmap.width == profile.width && bitmap.height == profile.height)
             val pixels = IntArray(profile.pixelCount)
@@ -137,10 +195,14 @@ internal class Gallery(
         private fun metadata(
             profile: Profile,
             colors: Set<Ink>,
+            default: Reduction? = null,
+            reductions: List<Reduction> = emptyList(),
         ) = Properties().apply {
             setProperty("version", "1")
             setProperty("profile", profile.name)
             colors.forEach { setProperty("rgb.%06x".format(profile.argb(it) and 0xffffff), it.name) }
+            if (default != null) setProperty("defaultReduction", default.name)
+            if (reductions.isNotEmpty()) setProperty("variants", reductions.joinToString(",") { it.name })
         }
 
         fun storedColors(

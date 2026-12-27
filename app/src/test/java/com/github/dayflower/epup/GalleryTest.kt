@@ -62,4 +62,21 @@ class GalleryTest {
                 .readBytes(),
         )
     }
+
+    @Test
+    fun readsTheSavedDefaultAndAvailableReductionVariants() {
+        val root = temporary.newFolder()
+        val directory = File(root, "EINKY_3S/saved").apply { mkdirs() }
+        Properties()
+            .apply {
+                setProperty("version", "1")
+                setProperty("profile", Profile.EINKY_3S.name)
+                setProperty("defaultReduction", Reduction.BAYER.name)
+                setProperty("variants", "${Reduction.BAYER.name},${Reduction.NEAREST.name},${Reduction.FLOYD_STEINBERG.name}")
+            }.store(File(directory, "image.properties").outputStream(), null)
+        val gallery = Gallery(root)
+        val entry = GalleryEntry(directory, 0)
+        assertEquals(Reduction.BAYER, gallery.defaultReduction(entry))
+        assertEquals(listOf(Reduction.NEAREST, Reduction.FLOYD_STEINBERG, Reduction.BAYER), gallery.reductions(entry))
+    }
 }

@@ -78,6 +78,7 @@ class MainActivity : Activity() {
     private data class Selection(
         val entry: GalleryEntry,
         val image: PreparedImage,
+        val reduction: Reduction?,
     )
 
     private val worker = Executors.newSingleThreadExecutor()
@@ -549,13 +550,55 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderVariants(
+        photo: Bitmap,
+        profile: Profile,
+        palette: Set<Ink>,
+        resizeMode: Resize,
+        options: ReductionOptions,
+        region: CropRegion?,
+        offset: ImageOffset,
+        adjustmentValues: ImageAdjustments,
+    ): Map<Reduction, PreparedImage> {
+        val pixels = IntArray(photo.width * photo.height)
+        photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
+        return Reduction.entries.associateWith { method ->
+            ImagePreparation.prepare(
+                pixels,
+                photo.width,
+                photo.height,
+                profile,
+                palette,
+                resizeMode,
+                method,
+                options,
+                region,
+                offset,
+                adjustmentValues,
+            )
+        }
+    }
+
     private fun saveImage(image: PreparedImage) {
+        val photo = source ?: return
+        val profile = image.profile
+        val palette = keychain?.palette ?: return
+        val resizeMode = resize
+        val options = reductionOptions
+        val region = crop
+        val offset = imageOffset
+        val adjustmentValues = adjustments
+        val default = reduction
         working = true
         saveFailed = false
-        notice = "Saving image…"
+        notice = "Saving all reduction variants…"
         render()
         worker.execute {
-            val result = runCatching { gallery.save(image) }
+            val result =
+                runCatching {
+                    val variants = renderVariants(photo, profile, palette.keys, resizeMode, options, region, offset, adjustmentValues)
+                    gallery.save(variants, default)
+                }
             finishWork {
                 result
                     .onSuccess { entry ->
@@ -573,17 +616,136 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun previewAllReductions() {
+        val photo = source ?: return
+        val profile = keychain?.profile ?: return
+        val palette = keychain?.palette ?: return
+        val resizeMode = resize
+        val options = reductionOptions
+        val region = crop
+        val offset = imageOffset
+        val adjustmentValues = adjustments
+        val current = reduction
+        working = true
+        notice = "Rendering all reduction variants…"
+        render()
+        worker.execute {
+            val result = runCatching { renderVariants(photo, profile, palette.keys, resizeMode, options, region, offset, adjustmentValues) }
+            finishWork {
+                result
+                    .onSuccess { variants ->
+                        notice = ""
+                        showReductionChooser(variants, current) { reduction, image ->
+                            this.reduction = reduction
+                            prepared = image
+                            render()
+                        }
+                    }.onFailure { notice = "Could not preview reductions. ${it.message.orEmpty()}" }
+            }
+        }
+    }
+
+    private fun previewSavedReductions() {
+        val selection = selected ?: return
+        val profile = keychain?.profile ?: return
+        working = true
+        notice = "Loading saved reductions…"
+        render()
+        worker.execute {
+            val result =
+                runCatching {
+                    gallery
+                        .reductions(selection.entry)
+                        .associateWith { gallery.load(selection.entry, profile, it) }
+                }
+            finishWork {
+                result
+                    .onSuccess { variants ->
+                        notice = ""
+                        showReductionChooser(variants, selection.reduction) { reduction, image ->
+                            selected = Selection(selection.entry, image, reduction)
+                            render()
+                        }
+                    }.onFailure { notice = "Could not load reductions. ${it.message.orEmpty()}" }
+            }
+        }
+    }
+
+    private fun showReductionChooser(
+        variants: Map<Reduction, PreparedImage>,
+        current: Reduction?,
+        onChoose: (Reduction, PreparedImage) -> Unit,
+    ) {
+        var dialog: AlertDialog? = null
+        val strip =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+        for ((variant, image) in variants) {
+            val chosen = variant == current
+            strip.addView(
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(6), dp(4), dp(6), dp(4))
+                    addView(
+                        TextView(this@MainActivity).apply {
+                            text = if (chosen) "✓ ${variant.label}" else variant.label
+                            textSize = 14f
+                            gravity = Gravity.CENTER
+                            setTextColor(getColor(if (chosen) R.color.gallery_tile_accent else R.color.body_text))
+                            maxLines = 2
+                            minHeight = dp(40)
+                        },
+                        LinearLayout.LayoutParams(dp(150), dp(40)),
+                    )
+                    addView(
+                        ImageView(this@MainActivity).apply {
+                            scaleType = ImageView.ScaleType.FIT_CENTER
+                            contentDescription = "Reduction preview: ${variant.label}"
+                            setBackgroundColor(getColor(R.color.gallery_tile_background))
+                            setImageBitmap(image.visibleBitmap())
+                        },
+                        LinearLayout.LayoutParams(dp(150), dp(200)),
+                    )
+                    setOnClickListener {
+                        dialog?.dismiss()
+                        onChoose(variant, image)
+                    }
+                },
+            )
+        }
+        val scroll =
+            android.widget.HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = true
+                addView(strip)
+            }
+        dialog =
+            AlertDialog
+                .Builder(this)
+                .setTitle("All reduction previews")
+                .setView(scroll)
+                .setNegativeButton("Close", null)
+                .create()
+        dialog.show()
+    }
+
     private fun selectImage(entry: GalleryEntry) {
         val profile = keychain?.profile ?: return
         working = true
         notice = "Loading saved image…"
         render()
         worker.execute {
-            val result = runCatching { gallery.load(entry, profile) }
+            val result =
+                runCatching {
+                    val reduction = gallery.defaultReduction(entry)
+                    reduction to gallery.load(entry, profile, reduction)
+                }
             finishWork {
                 result
-                    .onSuccess {
-                        selected = Selection(entry, it)
+                    .onSuccess { (reduction, image) ->
+                        selected = Selection(entry, image, reduction)
                         navigate(Screen.DETAIL)
                     }.onFailure { notice = "Could not load the saved image. ${it.message.orEmpty()}" }
             }
@@ -970,6 +1132,9 @@ class MainActivity : Activity() {
             render()
         }
         if (showCentering) renderCentering()
+        content.addButton("Preview all reductions", !working && prepared != null) {
+            previewAllReductions()
+        }
         val image = prepared
         footer.addPrimary(if (saveFailed) "Retry save" else "Save to gallery", !working && image != null) {
             image?.let(::saveImage)
@@ -1283,14 +1448,19 @@ class MainActivity : Activity() {
     }
 
     private fun renderDetail() {
-        val image = selected?.image ?: return
+        val selection = selected ?: return
+        val image = selection.image
         preview(image)
+        label("Reduction: ${selection.reduction?.label ?: "Default"}")
         val reason = keychain?.let { Transfer.blockedReason(it, image) }
         if (reason == null) {
             footer.addPrimary("Transfer to keychain", !working) { prepareUpload(image) }
         } else {
             label(reason)
             footer.addPrimary("Read another tag", !working, ::startIdentification)
+        }
+        if (gallery.reductions(selection.entry).size > 1) {
+            content.addButton("View all reductions", !working) { previewSavedReductions() }
         }
     }
 
