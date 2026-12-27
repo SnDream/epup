@@ -33,14 +33,14 @@ internal class Gallery(
             .sortedByDescending { it.savedAt }
 
     fun save(
-        images: Map<Reduction, PreparedImage>,
+        images: Map<Reduction, OverscanImage>,
         default: Reduction,
         original: IntArray,
     ): GalleryEntry = saveEntry(UUID.randomUUID().toString(), images, default, original)
 
     private fun saveEntry(
         id: String,
-        images: Map<Reduction, PreparedImage>,
+        images: Map<Reduction, OverscanImage>,
         default: Reduction,
         original: IntArray,
     ): GalleryEntry {
@@ -58,7 +58,7 @@ internal class Gallery(
                 val image = images[reduction] ?: continue
                 val name = if (reduction == default) "image.png" else "image-${reduction.name}.png"
                 File(staging, name).outputStream().use { output ->
-                    val bitmap = image.bitmap()
+                    val bitmap = image.frame().bitmap()
                     try {
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the PNG." }
                     } finally {
@@ -66,9 +66,8 @@ internal class Gallery(
                     }
                     output.fd.sync()
                 }
-                val overscan = OverscanImage.fromPrepared(image)
                 File(staging, "write-${reduction.name}.png").outputStream().use { output ->
-                    val bitmap = Bitmap.createBitmap(overscan.rgbPixels(), overscan.width, overscan.height, Bitmap.Config.ARGB_8888)
+                    val bitmap = Bitmap.createBitmap(image.rgbPixels(), image.width, image.height, Bitmap.Config.ARGB_8888)
                     try {
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the write image." }
                     } finally {
@@ -86,7 +85,7 @@ internal class Gallery(
                 }
                 output.fd.sync()
             }
-            val colors = images.values.flatMap { it.colors }.toSet()
+            val colors = images.values.flatMap { it.pixels.toSet() }.toSet()
             val properties = metadata(profile, colors, default, images.keys.toList())
             File(staging, "image.properties").outputStream().use {
                 properties.store(it, null)
@@ -119,7 +118,7 @@ internal class Gallery(
                 bitmap.getPixels(pixels, 0, profile.width, 0, 0, profile.width, profile.height)
                 val colors = profile.fallback.keys.associateBy { profile.argb(it) }
                 val image = PreparedImage.fromRgb(profile, pixels, colors)
-                val variants = Reduction.entries.associateWith { image }
+                val variants = Reduction.entries.associateWith { OverscanImage.fromPrepared(image) }
                 saveEntry(SAMPLE_ID, variants, Reduction.NEAREST, image.rgbPixels())
             } finally {
                 bitmap.recycle()

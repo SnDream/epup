@@ -549,21 +549,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun frameOriginal(
-        preview: IntArray,
-        profile: Profile,
-    ): IntArray {
-        val visible = profile.visibleArea
-        require(preview.size == visible.width * visible.height)
-        val frame = IntArray(profile.pixelCount) { 0xffffffff.toInt() }
-        for (y in 0 until visible.height) {
-            val sourceOffset = y * visible.width
-            val destinationOffset = (y + visible.top) * profile.width + visible.left
-            for (x in 0 until visible.width) frame[destinationOffset + x] = preview[sourceOffset + x]
-        }
-        return frame
-    }
-
     private fun renderVariants(
         photo: Bitmap,
         profile: Profile,
@@ -572,11 +557,11 @@ class MainActivity : Activity() {
         options: ReductionOptions,
         region: CropRegion?,
         adjustmentValues: ImageAdjustments,
-    ): Map<Reduction, PreparedImage> {
+    ): Map<Reduction, OverscanImage> {
         val pixels = IntArray(photo.width * photo.height)
         photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
         return Reduction.entries.associateWith { method ->
-            ImagePreparation.prepare(
+            ImagePreparation.prepareOverscan(
                 pixels,
                 photo.width,
                 photo.height,
@@ -610,8 +595,8 @@ class MainActivity : Activity() {
                     val variants = renderVariants(photo, profile, palette.keys, resizeMode, options, region, adjustmentValues)
                     val pixels = IntArray(photo.width * photo.height)
                     photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
-                    val preview = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resizeMode, region)
-                    gallery.save(variants, default, frameOriginal(preview, profile))
+                    val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resizeMode, region)
+                    gallery.save(variants, default, original)
                 }
             finishWork {
                 result
@@ -648,7 +633,7 @@ class MainActivity : Activity() {
                 result
                     .onSuccess { variants ->
                         notice = ""
-                        showReductionChooser(variants, current) { reduction, image ->
+                        showReductionChooser(variants.mapValues { it.value.frame() }, current) { reduction, image ->
                             this.reduction = reduction
                             prepared = image
                             render()
@@ -1049,7 +1034,7 @@ class MainActivity : Activity() {
         val profile = image.profile
         val pixels = IntArray(photo.width * photo.height)
         photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
-        val original = frameOriginal(ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop), profile)
+        val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop)
         val originalBitmap = Bitmap.createBitmap(original, profile.width, profile.height, Bitmap.Config.ARGB_8888)
         val reducedBitmap = image.bitmap()
         host.addView(

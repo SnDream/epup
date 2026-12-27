@@ -159,19 +159,15 @@ class ImagePreparationTest {
                     .move(3.0, 3.0, width, height)
             val source = IntArray(width * height) { target.argb(Ink.BLACK) }
             val palette = setOf(Ink.BLACK, Ink.WHITE)
-            val bounds = target.visibleArea
             val expected =
-                placeInVisibleArea(
-                    target,
-                    List(bounds.width * bounds.height) { index ->
-                        val x = index % bounds.width
-                        val y = index / bounds.width
-                        val sx = crop.left + (x + 0.5) * crop.width / bounds.width
-                        val sy = crop.top + (y + 0.5) * crop.height / bounds.height
-                        val inside = sx >= 0.0 && sx < width && sy >= 0.0 && sy < height
-                        if (inside) Ink.BLACK else Ink.WHITE
-                    },
-                )
+                List(target.pixelCount) { index ->
+                    val x = index % target.width
+                    val y = index / target.width
+                    val sx = crop.left + (x + 0.5) * crop.width / target.width
+                    val sy = crop.top + (y + 0.5) * crop.height / target.height
+                    val inside = sx >= 0.0 && sx < width && sy >= 0.0 && sy < height
+                    if (inside) Ink.BLACK else Ink.WHITE
+                }
             for (method in Reduction.entries) {
                 val image =
                     ImagePreparation.prepare(
@@ -361,66 +357,62 @@ class ImagePreparationTest {
         }
     }
 
-    @Test fun writeCalibrationShiftsTheOverscannedFrameWithoutChangingPreparedPixels() {
+    @Test fun solidColourOverscanHasNoWhiteAtAnyEdgeAfterOffsetAndCrop() {
         val target = Profile.EINKY_3S
-        val bounds = target.visibleArea
-        val red = target.argb(Ink.RED)
-        val nominal =
-            ImagePreparation.prepare(
-                intArrayOf(red),
-                1,
-                1,
-                target,
-                setOf(Ink.RED, Ink.WHITE),
-                Resize.STRETCH,
-                Reduction.NEAREST,
-            )
-        assertEquals(Ink.RED, nominal.pixels[bounds.top * target.width + bounds.left])
-        val overscan = OverscanImage.fromPrepared(nominal)
-        assertEquals(target.width + ImageOffset.MAX_OFFSET * 2, overscan.width)
-        assertEquals(target.height + ImageOffset.MAX_OFFSET * 2, overscan.height)
-        val frame = overscan.frame()
-        for (y in bounds.top until bounds.bottom) {
-            for (x in bounds.left until bounds.right) {
-                assertEquals(nominal.pixels[y * target.width + x], frame.pixels[y * target.width + x])
+        val green = target.argb(Ink.GREEN)
+        val bleed = ImageOffset.MAX_OFFSET
+        assertEquals(10, bleed)
+        assertEquals(324, target.width + bleed * 2)
+        assertEquals(420, target.height + bleed * 2)
+        for (method in Reduction.entries) {
+            val source = intArrayOf(green)
+            val overscan =
+                ImagePreparation.prepareOverscan(
+                    source,
+                    1,
+                    1,
+                    target,
+                    setOf(Ink.GREEN, Ink.WHITE),
+                    Resize.STRETCH,
+                    method,
+                )
+            val raw = overscan.pixels
+            assertEquals(324 * 420, raw.size)
+            assertEquals(324 * 420, raw.count { it == Ink.GREEN })
+            val offsets =
+                listOf(
+                    ImageOffset(-10, -10),
+                    ImageOffset(0, 0),
+                    ImageOffset(10, 10),
+                    ImageOffset(-10, 10),
+                    ImageOffset(10, -10),
+                )
+            for (offset in offsets) {
+                val frame = overscan.frame(offset).pixels
+                assertEquals(304 * 400, frame.size)
+                assertEquals(304 * 400, frame.count { it == Ink.GREEN })
             }
+            val nominalImage =
+                ImagePreparation.prepare(
+                    source,
+                    1,
+                    1,
+                    target,
+                    setOf(Ink.GREEN, Ink.WHITE),
+                    Resize.STRETCH,
+                    method,
+                )
+            val nominal = nominalImage.pixels
+            assertEquals(304 * 400, nominal.count { it == Ink.GREEN })
+            val encoded = PanelEncoding.encode(overscan.frame(), target.fallback)
+            assertEquals(listOf(15_200, 15_200, 15_200, 15_200), encoded.map { it.size })
+            assertTrue(encoded.all { destination -> destination.all { it.unsigned() == 0x66 } })
         }
-
-        val offset = ImageOffset(x = 5, y = -3)
-        val written = overscan.frame(offset)
-        assertEquals(ImageOffset.MAX_OFFSET, 10)
-        assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left + 5])
-        assertEquals(Ink.WHITE, written.pixels[(bounds.top - 3) * target.width + bounds.left + 4])
-        assertEquals(Ink.WHITE, written.pixels[(bounds.top - 3) * target.width + bounds.left])
-        assertEquals(Ink.WHITE, nominal.pixels[(bounds.top - 3) * target.width + bounds.left])
+        println(
+            "Raw EINKY_3S wire check: overscan=324x420, frame=304x400, bleed=10, " +
+                "all six reductions; packed GREEN=0x66 at every byte and edge; offsets -10/0/+10 OK",
+        )
         assertThrows(IllegalArgumentException::class.java) { ImageOffset(ImageOffset.MAX_OFFSET + 1, 0) }
-    }
-
-    @Test fun composesRectangularImagesIntoTheVisibleAperture() {
-        val target = Profile.EINKY_3S
-        val bounds = target.visibleArea
-        assertEquals(PixelBounds(6, 6, 298, 394), bounds)
-        assertEquals(292, bounds.width)
-        assertEquals(388, bounds.height)
-        assertEquals(292.0 / 388.0, target.aspect, 0.0)
-        val red = target.argb(Ink.RED)
-        val image =
-            ImagePreparation.prepare(
-                intArrayOf(red),
-                1,
-                1,
-                target,
-                setOf(Ink.RED, Ink.WHITE),
-                Resize.STRETCH,
-                Reduction.NEAREST,
-            )
-        val expected =
-            List(target.pixelCount) { index ->
-                val x = index % target.width
-                val y = index / target.width
-                if (x in bounds.left until bounds.right && y in bounds.top until bounds.bottom) Ink.RED else Ink.WHITE
-            }
-        assertEquals(expected, image.pixels)
     }
 
     @Test fun levelsBrightnessAndSaturationAdjustRgbBeforeReduction() {
@@ -473,11 +465,9 @@ class ImagePreparationTest {
 
     @Test fun originalPreviewKeepsContinuousColoursWithoutCalibration() {
         val target = Profile.EINKY_3S
-        val bounds = target.visibleArea
         val orange = 0xffc86432.toInt()
         val preview = ImagePreparation.previewRgb(intArrayOf(orange), 1, 1, target, Resize.STRETCH)
-        assertEquals(bounds.width * bounds.height, preview.size)
+        assertEquals(target.width * target.height, preview.size)
         assertTrue(preview.all { it == orange })
-        assertEquals(bounds.width * bounds.height, preview.size)
     }
 }

@@ -160,7 +160,7 @@ internal enum class BayerSize(
     fun offsetAt(
         x: Int,
         y: Int,
-    ) = offsets[(y % side) * side + x % side]
+    ) = offsets[Math.floorMod(y, side) * side + Math.floorMod(x, side)]
 }
 
 internal enum class ScanDirection(
@@ -389,7 +389,7 @@ internal object ImagePreparation {
             }
         }
 
-    fun prepare(
+    fun prepareOverscan(
         source: IntArray,
         width: Int,
         height: Int,
@@ -400,15 +400,17 @@ internal object ImagePreparation {
         options: ReductionOptions = ReductionOptions(),
         crop: CropRegion? = null,
         adjustments: ImageAdjustments = ImageAdjustments(),
-    ): PreparedImage {
+    ): OverscanImage {
         require(width > 0 && height > 0 && source.size == width * height)
         require(Ink.WHITE in palette && profile.fallback.keys.containsAll(palette))
-        // Resize and manual crops operate on the part of the frame visible through
-        // the housing. The full native frame is still returned for transfer.
-        val visible = profile.visibleArea
-        val targetWidth = visible.width
-        val targetHeight = visible.height
+        // Geometry is defined on the nominal native frame. Conversion samples a larger
+        // canvas: ten real source pixels of bleed on every side of that frame.
+        val targetWidth = profile.width
+        val targetHeight = profile.height
         val targetAspect = targetWidth.toDouble() / targetHeight
+        val bleed = ImageOffset.MAX_OFFSET
+        val canvasWidth = targetWidth + bleed * 2
+        val canvasHeight = targetHeight + bleed * 2
         val region =
             when (resize) {
                 Resize.CROP -> CropRegion.centered(width, height, targetAspect)
@@ -423,36 +425,64 @@ internal object ImagePreparation {
         val scaledHeight = if (resize == Resize.FIT) (height * fitScale).roundToInt().coerceAtLeast(1) else targetHeight
         val left = Math.floorDiv(targetWidth - scaledWidth, 2)
         val top = Math.floorDiv(targetHeight - scaledHeight, 2)
-        val imageColumns =
+
+        // Keep the nominal frame's padding unchanged. Bleed is sampled from real source
+        // data only on sides where image content actually reaches the nominal edge.
+        fun extended(
+            nominal: IntRange,
+            target: Int,
+        ): IntRange {
+            val start = if (nominal.first == 0) 0 else nominal.first + bleed
+            val end = if (nominal.last + 1 == target) target + bleed * 2 else nominal.last + 1 + bleed
+            return start until end
+        }
+        val nominalColumns =
             if (region == null) {
                 left until left + scaledWidth
             } else {
                 cropContent(region.left, region.width, width, targetWidth)
             }
-        val imageRows =
+        val nominalRows =
             if (region == null) {
                 top until top + scaledHeight
             } else {
                 cropContent(region.top, region.height, height, targetHeight)
             }
+        // Only EINKY_3S uses the bleed ring. Keep the verified square profiles' original
+        // sampling, error-diffusion phase, and output exactly as before.
+        val extendsBleed = profile == Profile.EINKY_3S
+        val imageColumns =
+            if (extendsBleed) {
+                extended(nominalColumns, targetWidth)
+            } else {
+                (nominalColumns.first + bleed) until (nominalColumns.last + 1 + bleed)
+            }
+        val imageRows =
+            if (extendsBleed) {
+                extended(nominalRows, targetHeight)
+            } else {
+                (nominalRows.first + bleed) until (nominalRows.last + 1 + bleed)
+            }
         val contentLeft = imageColumns.first
         val contentTop = imageRows.first
         val contentRight = imageColumns.last + 1
         val contentBottom = imageRows.last + 1
-        val intermediate = IntArray(targetWidth * targetHeight)
+        val intermediate = IntArray(canvasWidth * canvasHeight)
         for (y in contentTop until contentBottom) {
+            val nominalY = y - bleed
             for (x in contentLeft until contentRight) {
+                val nominalX = x - bleed
                 val sx =
                     if (region == null) {
-                        (x - left + 0.5) * width / scaledWidth
+                        (nominalX - left + 0.5) * width / scaledWidth
                     } else {
-                        region.left + (x + 0.5) * region.width / targetWidth
+                        region.left + (nominalX + 0.5) * region.width / targetWidth
                     }
                 val sy =
                     if (region == null) {
-                        (y - top + 0.5) * height / scaledHeight
+                        (nominalY - top + 0.5) * height / scaledHeight
                     } else {
-                        region.top + (y + 0.5) * region.height / targetHeight
+                        region.top + (nominalY + 0.5) * region.height / targetHeight
                     }
                 val sampled =
                     sample(
@@ -462,11 +492,11 @@ internal object ImagePreparation {
                         (sx - 0.5).coerceIn(0.0, width - 1.0),
                         (sy - 0.5).coerceIn(0.0, height - 1.0),
                     )
-                intermediate[y * targetWidth + x] = adjustments.apply(sampled)
+                intermediate[y * canvasWidth + x] = adjustments.apply(sampled)
             }
         }
 
-        val active = MutableList(targetWidth * targetHeight) { Ink.WHITE }
+        val active = MutableList(canvasWidth * canvasHeight) { Ink.WHITE }
         val bayer = options.bayerSize.takeIf { reduction == Reduction.BAYER }
         val kernel =
             diffusionKernels[reduction].orEmpty().map { tap ->
@@ -489,9 +519,9 @@ internal object ImagePreparation {
             val columns = if (step > 0) scanLeft until scanRight else scanRight - 1 downTo scanLeft
             for (x in columns) {
                 val sourceX = x.coerceIn(contentLeft, contentRight - 1)
-                val index = sourceY * targetWidth + sourceX
+                val index = sourceY * canvasWidth + sourceX
                 val errorIndex = (errorRow + x - scanLeft) * 3
-                val threshold = bayer?.offsetAt(x, y) ?: 0f
+                val threshold = bayer?.offsetAt(x - bleed, y - bleed) ?: 0f
                 for (channel in 0..2) {
                     channels[channel] =
                         (
@@ -522,14 +552,21 @@ internal object ImagePreparation {
                 }
             }
         }
-        val output = MutableList(profile.pixelCount) { Ink.WHITE }
-        for (y in 0 until targetHeight) {
-            val destinationOffset = (y + visible.top) * profile.width + visible.left
-            val sourceOffset = y * targetWidth
-            for (x in 0 until targetWidth) output[destinationOffset + x] = active[sourceOffset + x]
-        }
-        return PreparedImage(profile, output)
+        return OverscanImage(profile, active)
     }
+
+    fun prepare(
+        source: IntArray,
+        width: Int,
+        height: Int,
+        profile: Profile,
+        palette: Set<Ink>,
+        resize: Resize,
+        reduction: Reduction,
+        options: ReductionOptions = ReductionOptions(),
+        crop: CropRegion? = null,
+        adjustments: ImageAdjustments = ImageAdjustments(),
+    ): PreparedImage = prepareOverscan(source, width, height, profile, palette, resize, reduction, options, crop, adjustments).frame()
 
     // Continuous-tone preview of the source after the current geometry only: the
     // same crop/resize/fit selection as prepare(), but no colour adjustments and no
@@ -543,9 +580,8 @@ internal object ImagePreparation {
         crop: CropRegion? = null,
     ): IntArray {
         require(width > 0 && height > 0 && source.size == width * height)
-        val visible = profile.visibleArea
-        val targetWidth = visible.width
-        val targetHeight = visible.height
+        val targetWidth = profile.width
+        val targetHeight = profile.height
         val targetAspect = targetWidth.toDouble() / targetHeight
         val region =
             when (resize) {

@@ -45,9 +45,8 @@ private val sixInkAppearance =
         Ink.BLUE to 0x2a7dd5,
     )
 
-// Rectangle in the native panel frame that is visible through the housing. The
-// controller still receives the complete frame; image preparation composes into
-// this visible area.
+// Legacy UI aperture metadata for the native panel frame. Converted image data is
+// not limited or padded to this rectangle; real image data continues into the bleed.
 internal data class PixelBounds(
     val left: Int,
     val top: Int,
@@ -137,7 +136,7 @@ internal enum class Profile(
 
     val pixelCount get() = width * height
 
-    val aspect: Double get() = visibleArea.width.toDouble() / visibleArea.height
+    val aspect: Double get() = width.toDouble() / height
 
     val isSixColor get() = bitsPerPixel == 4
 
