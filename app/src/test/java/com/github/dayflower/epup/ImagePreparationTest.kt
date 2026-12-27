@@ -12,6 +12,37 @@ import java.util.Properties
 class ImagePreparationTest {
     private val profile = Profile.FOUR
 
+    private fun visiblePixels(image: PreparedImage): List<Ink> {
+        val bounds = image.profile.visibleArea
+        return buildList {
+            for (y in bounds.top until bounds.bottom) {
+                addAll(image.pixels.subList(y * image.profile.width + bounds.left, y * image.profile.width + bounds.right))
+            }
+        }
+    }
+
+    private fun placeInVisibleArea(
+        target: Profile,
+        active: List<Ink>,
+    ): List<Ink> {
+        val bounds = target.visibleArea
+        require(active.size == bounds.width * bounds.height)
+        val output = MutableList(target.pixelCount) { Ink.WHITE }
+        for (y in 0 until bounds.height) {
+            output.setRange((y + bounds.top) * target.width + bounds.left, active, y * bounds.width, bounds.width)
+        }
+        return output
+    }
+
+    private fun MutableList<Ink>.setRange(
+        destinationOffset: Int,
+        source: List<Ink>,
+        sourceOffset: Int,
+        count: Int,
+    ) {
+        for (index in 0 until count) this[destinationOffset + index] = source[sourceOffset + index]
+    }
+
     @Test fun resizesToFullNativeDimensionsAndKeepsFitPaddingWhite() {
         val row = listOf(Ink.BLACK, Ink.RED, Ink.YELLOW, Ink.BLACK)
         val source = (row + row).map(profile::argb).toIntArray()
@@ -46,8 +77,16 @@ class ImagePreparationTest {
                         method,
                     )
                 assertEquals(target.pixelCount, image.pixels.size)
-                assertEquals(setOf(Ink.RED), image.colors)
-                assertTrue(image.rgbPixels().all { it == red })
+                val visible = visiblePixels(image)
+                assertEquals(target.visibleArea.width * target.visibleArea.height, visible.size)
+                assertEquals(setOf(Ink.RED), visible.toSet())
+                val rgb = image.rgbPixels()
+                val bounds = target.visibleArea
+                for (y in bounds.top until bounds.bottom) {
+                    for (x in bounds.left until bounds.right) {
+                        assertEquals(red, rgb[y * target.width + x])
+                    }
+                }
             }
         }
         val mutedRed =
@@ -96,9 +135,9 @@ class ImagePreparationTest {
                 Reduction.NEAREST,
                 crop = crop,
             )
-            assertEquals(setOf(Ink.WHITE), prepare(Resize.CROP).colors)
-            assertEquals(setOf(Ink.BLACK, Ink.WHITE), prepare(Resize.ADJUST, moved).colors)
-            assertEquals(setOf(Ink.BLACK), prepare(Resize.ADJUST, zoomed).colors)
+            assertEquals(setOf(Ink.WHITE), visiblePixels(prepare(Resize.CROP)).toSet())
+            assertEquals(setOf(Ink.BLACK, Ink.WHITE), visiblePixels(prepare(Resize.ADJUST, moved)).toSet())
+            assertEquals(setOf(Ink.BLACK), visiblePixels(prepare(Resize.ADJUST, zoomed)).toSet())
             assertEquals(prepare(Resize.FIT).pixels, prepare(Resize.ADJUST, CropRegion.fit(width, height, target.aspect)).pixels)
             for (mode in listOf(Resize.CROP, Resize.FIT, Resize.STRETCH)) {
                 assertEquals(prepare(mode).pixels, prepare(mode, zoomed).pixels)
@@ -120,15 +159,19 @@ class ImagePreparationTest {
                     .move(3.0, 3.0, width, height)
             val source = IntArray(width * height) { target.argb(Ink.BLACK) }
             val palette = setOf(Ink.BLACK, Ink.WHITE)
+            val bounds = target.visibleArea
             val expected =
-                List(target.pixelCount) { index ->
-                    val x = index % target.width
-                    val y = index / target.width
-                    val sx = crop.left + (x + 0.5) * crop.width / target.width
-                    val sy = crop.top + (y + 0.5) * crop.height / target.height
-                    val inside = sx >= 0.0 && sx < width && sy >= 0.0 && sy < height
-                    if (inside) Ink.BLACK else Ink.WHITE
-                }
+                placeInVisibleArea(
+                    target,
+                    List(bounds.width * bounds.height) { index ->
+                        val x = index % bounds.width
+                        val y = index / bounds.width
+                        val sx = crop.left + (x + 0.5) * crop.width / bounds.width
+                        val sy = crop.top + (y + 0.5) * crop.height / bounds.height
+                        val inside = sx >= 0.0 && sx < width && sy >= 0.0 && sy < height
+                        if (inside) Ink.BLACK else Ink.WHITE
+                    },
+                )
             for (method in Reduction.entries) {
                 val image =
                     ImagePreparation.prepare(
@@ -316,5 +359,66 @@ class ImagePreparationTest {
             assertEquals(pixels, restored.pixels)
             assertThrows(IllegalArgumentException::class.java) { Gallery.storedColors(metadata, Profile.FOUR) }
         }
+    }
+
+    @Test fun centeringOffsetMovesReducedPixelsWithinTheVisibleAreaAndClipsAtEdges() {
+        val target = Profile.EINKY_3S
+        val bounds = target.visibleArea
+        val red = target.argb(Ink.RED)
+        val offset = ImageOffset(x = 5, y = -3)
+        val image =
+            ImagePreparation.prepare(
+                intArrayOf(red),
+                1,
+                1,
+                target,
+                setOf(Ink.RED, Ink.WHITE),
+                Resize.STRETCH,
+                Reduction.NEAREST,
+                offset = offset,
+            )
+        val expected =
+            List(target.pixelCount) { index ->
+                val x = index % target.width - bounds.left
+                val y = index / target.width - bounds.top
+                val sourceX = x - offset.x
+                val sourceY = y - offset.y
+                val destinationInside = x in 0 until bounds.width && y in 0 until bounds.height
+                val sourceInside = sourceX in 0 until bounds.width && sourceY in 0 until bounds.height
+                if (destinationInside && sourceInside) Ink.RED else Ink.WHITE
+            }
+        assertEquals(expected, image.pixels)
+        assertEquals(Ink.RED, image.pixels[bounds.top * target.width + bounds.left + 5])
+        assertEquals(Ink.WHITE, image.pixels[bounds.top * target.width + bounds.left + 4])
+        assertEquals(Ink.WHITE, image.pixels[(bounds.top + 381) * target.width + bounds.left + 5])
+        assertEquals(ImageOffset(), ImageOffset(0, 0))
+        assertThrows(IllegalArgumentException::class.java) { ImageOffset(ImageOffset.MAX_OFFSET + 1, 0) }
+    }
+
+    @Test fun composesRectangularImagesIntoTheVisibleAperture() {
+        val target = Profile.EINKY_3S
+        val bounds = target.visibleArea
+        assertEquals(PixelBounds(8, 8, 296, 392), bounds)
+        assertEquals(288, bounds.width)
+        assertEquals(384, bounds.height)
+        assertEquals(0.75, target.aspect, 0.0)
+        val red = target.argb(Ink.RED)
+        val image =
+            ImagePreparation.prepare(
+                intArrayOf(red),
+                1,
+                1,
+                target,
+                setOf(Ink.RED, Ink.WHITE),
+                Resize.STRETCH,
+                Reduction.NEAREST,
+            )
+        val expected =
+            List(target.pixelCount) { index ->
+                val x = index % target.width
+                val y = index / target.width
+                if (x in bounds.left until bounds.right && y in bounds.top until bounds.bottom) Ink.RED else Ink.WHITE
+            }
+        assertEquals(expected, image.pixels)
     }
 }

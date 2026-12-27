@@ -102,6 +102,8 @@ class MainActivity : Activity() {
     private var crop: CropRegion? = null
     private var cropDraft: CropRegion? = null
     private var showReductionOptions = false
+    private var showCentering = false
+    private var imageOffset = ImageOffset()
     private var showTagDetails = false
     private var saveFailed = false
     private var entries = listOf<GalleryEntry>()
@@ -364,6 +366,7 @@ class MainActivity : Activity() {
             gridOffset = 0
         }
         keychain = device
+        imageOffset = loadOffset(profile)
         identificationReturn = null
         selected = null
         selectedEntries = null
@@ -444,6 +447,7 @@ class MainActivity : Activity() {
         cropDraft = null
         resize = Resize.CROP
         showReductionOptions = false
+        showCentering = false
         saveFailed = false
     }
 
@@ -472,6 +476,7 @@ class MainActivity : Activity() {
         val region = requestedCrop.takeIf { uri == null }
         val reductionMode = reduction
         val options = reductionOptions
+        val offset = imageOffset
         working = true
         saveFailed = false
         notice = "Preparing image…"
@@ -512,6 +517,7 @@ class MainActivity : Activity() {
                                 reductionMode,
                                 options,
                                 region,
+                                offset,
                             )
                     } catch (e: Exception) {
                         if (uri != null) bitmap.recycle()
@@ -869,10 +875,109 @@ class MainActivity : Activity() {
             }
             if (showReductionOptions) renderReductionOptions()
         }
+        content.addButton(if (showCentering) "Hide centering" else "Centering", !working) {
+            showCentering = !showCentering
+            render()
+        }
+        if (showCentering) renderCentering()
         val image = prepared
         footer.addPrimary(if (saveFailed) "Retry save" else "Save to gallery", !working && image != null) {
             image?.let(::saveImage)
         }
+    }
+
+    private fun offsetKey(
+        profile: Profile,
+        axis: String,
+    ) = "centerOffset.$axis.${profile.name}"
+
+    private fun loadOffset(profile: Profile): ImageOffset {
+        val prefs = getPreferences(MODE_PRIVATE)
+        return ImageOffset(
+            prefs.getInt(offsetKey(profile, "x"), 0).coerceIn(-ImageOffset.MAX_OFFSET, ImageOffset.MAX_OFFSET),
+            prefs.getInt(offsetKey(profile, "y"), 0).coerceIn(-ImageOffset.MAX_OFFSET, ImageOffset.MAX_OFFSET),
+        )
+    }
+
+    private fun saveOffset() {
+        val profile = keychain?.profile ?: return
+        getPreferences(MODE_PRIVATE)
+            .edit()
+            .putInt(offsetKey(profile, "x"), imageOffset.x)
+            .putInt(offsetKey(profile, "y"), imageOffset.y)
+            .apply()
+    }
+
+    private fun renderCentering() {
+        label("Move the picture inside the visible panel area. Positive values move it right or down.").textSize = 14f
+        val range = -ImageOffset.MAX_OFFSET..ImageOffset.MAX_OFFSET
+        signedSlider(
+            title = "Horizontal offset",
+            value = imageOffset.x,
+            range = range,
+            onChange = { imageOffset = imageOffset.copy(x = it) },
+            onFinished = {
+                saveOffset()
+                prepareImage()
+            },
+        )
+        signedSlider(
+            title = "Vertical offset",
+            value = imageOffset.y,
+            range = range,
+            onChange = { imageOffset = imageOffset.copy(y = it) },
+            onFinished = {
+                saveOffset()
+                prepareImage()
+            },
+        )
+        content.addButton("Reset centering", imageOffset.x != 0 || imageOffset.y != 0) {
+            imageOffset = ImageOffset()
+            saveOffset()
+            prepareImage()
+        }
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun signedSlider(
+        title: String,
+        value: Int,
+        range: IntRange,
+        onChange: (Int) -> Unit,
+        onFinished: () -> Unit = { prepareImage() },
+    ) {
+        fun format(number: Int) = if (number > 0) "+$number" else number.toString()
+        val caption = label("$title: ${format(value)}")
+        caption.labelFor = View.generateViewId()
+        val bar =
+            SeekBar(this).apply {
+                id = caption.labelFor
+                max = range.last - range.first
+                progress = value - range.first
+                minimumHeight = dp(48)
+                contentDescription = title
+            }
+        bar.setOnSeekBarChangeListener(
+            object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(
+                    seekBar: SeekBar,
+                    progress: Int,
+                    fromUser: Boolean,
+                ) {
+                    if (!fromUser) return
+                    val next = progress + range.first
+                    caption.text = "$title: ${format(next)}"
+                    onChange(next)
+                }
+
+                override fun onStartTrackingTouch(seekBar: SeekBar) = Unit
+
+                override fun onStopTrackingTouch(seekBar: SeekBar) {
+                    onFinished()
+                }
+            },
+        )
+        content.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     private fun renderReductionOptions() {
@@ -1223,9 +1328,9 @@ class MainActivity : Activity() {
     private fun preview(image: PreparedImage) {
         content.addView(
             ImageView(this).apply {
-                contentDescription = "Image preview in display orientation"
+                contentDescription = "Image preview in the visible display area"
                 scaleType = ImageView.ScaleType.FIT_CENTER
-                setImageBitmap(image.bitmap())
+                setImageBitmap(image.visibleBitmap())
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)),
         )

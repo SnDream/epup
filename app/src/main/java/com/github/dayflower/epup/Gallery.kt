@@ -10,6 +10,16 @@ import java.util.UUID
 
 internal fun PreparedImage.bitmap(): Bitmap = Bitmap.createBitmap(rgbPixels(), profile.width, profile.height, Bitmap.Config.ARGB_8888)
 
+// Preview only the part of the native frame that the housing leaves visible.
+internal fun PreparedImage.visibleBitmap(): Bitmap {
+    val full = bitmap()
+    val bounds = profile.visibleArea
+    if (bounds.left == 0 && bounds.top == 0 && bounds.right == profile.width && bounds.bottom == profile.height) return full
+    val visible = Bitmap.createBitmap(full, bounds.left, bounds.top, bounds.width, bounds.height)
+    full.recycle()
+    return visible
+}
+
 internal data class GalleryEntry(
     val directory: File,
     val savedAt: Long,

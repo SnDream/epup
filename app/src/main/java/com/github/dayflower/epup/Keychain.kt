@@ -45,6 +45,24 @@ private val sixInkAppearance =
         Ink.BLUE to 0x2a7dd5,
     )
 
+// Rectangle in the native panel frame that is visible through the housing. The
+// controller still receives the complete frame; image preparation composes into
+// this visible area.
+internal data class PixelBounds(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    init {
+        require(left >= 0 && top >= 0 && right > left && bottom > top)
+    }
+
+    val width get() = right - left
+
+    val height get() = bottom - top
+}
+
 // Order in which a panel consumes consecutive packed pixels from the wire stream.
 internal enum class PixelOrder {
     ROW_LEFT_TO_RIGHT,
@@ -61,6 +79,7 @@ internal enum class Profile(
     val pixelOrder: PixelOrder,
     val fallback: Map<Ink, Int>,
     private val appearanceRgb: Map<Ink, Int>,
+    val visibleArea: PixelBounds,
 ) {
     SIX(
         "Hipoink Einky 1.54 inch (6 colors)",
@@ -71,6 +90,7 @@ internal enum class Profile(
         PixelOrder.ROW_RIGHT_TO_LEFT,
         sixInkWireCodes,
         sixInkAppearance,
+        PixelBounds(0, 0, 240, 240),
     ),
 
     // Hipoink Einky 3S (type A). A0 carries the big-endian dimensions 400 and 304;
@@ -86,6 +106,7 @@ internal enum class Profile(
         PixelOrder.COLUMN_LEFT_TO_RIGHT,
         sixInkWireCodes,
         sixInkAppearance,
+        PixelBounds(8, 8, 296, 392),
     ),
 
     // OpenDisplay/epaper-dithering, bwry16_measured.json (2.9-inch GDEY029F51H).
@@ -109,12 +130,13 @@ internal enum class Profile(
             Ink.YELLOW to 0xffdb1f,
             Ink.RED to 0xe04e4a,
         ),
+        PixelBounds(0, 0, 200, 200),
     ),
     ;
 
     val pixelCount get() = width * height
 
-    val aspect: Double get() = width.toDouble() / height
+    val aspect: Double get() = visibleArea.width.toDouble() / visibleArea.height
 
     val isSixColor get() = bitsPerPixel == 4
 

@@ -186,6 +186,22 @@ internal data class ReductionOptions(
     }
 }
 
+// Pixel nudge for centering artwork inside the visible panel aperture. Positive values
+// move the picture right/down; uncovered pixels are white. This is the complete saved
+// configuration: only the two offsets are needed, not a crop rectangle or scale.
+internal data class ImageOffset(
+    val x: Int = 0,
+    val y: Int = 0,
+) {
+    init {
+        require(x in -MAX_OFFSET..MAX_OFFSET && y in -MAX_OFFSET..MAX_OFFSET)
+    }
+
+    companion object {
+        const val MAX_OFFSET = 32
+    }
+}
+
 private fun bayerRanks(side: Int): IntArray {
     if (side == 1) return intArrayOf(0)
     val half = side / 2
@@ -290,12 +306,16 @@ internal object ImagePreparation {
         reduction: Reduction,
         options: ReductionOptions = ReductionOptions(),
         crop: CropRegion? = null,
+        offset: ImageOffset = ImageOffset(),
     ): PreparedImage {
         require(width > 0 && height > 0 && source.size == width * height)
         require(Ink.WHITE in palette && profile.fallback.keys.containsAll(palette))
-        val targetWidth = profile.width
-        val targetHeight = profile.height
-        val targetAspect = profile.aspect
+        // Resize and manual crops operate on the part of the frame visible through
+        // the housing. The full native frame is still returned for transfer.
+        val visible = profile.visibleArea
+        val targetWidth = visible.width
+        val targetHeight = visible.height
+        val targetAspect = targetWidth.toDouble() / targetHeight
         val region =
             when (resize) {
                 Resize.CROP -> CropRegion.centered(width, height, targetAspect)
@@ -326,7 +346,7 @@ internal object ImagePreparation {
         val contentTop = imageRows.first
         val contentRight = imageColumns.last + 1
         val contentBottom = imageRows.last + 1
-        val intermediate = IntArray(profile.pixelCount)
+        val intermediate = IntArray(targetWidth * targetHeight)
         for (y in contentTop until contentBottom) {
             for (x in contentLeft until contentRight) {
                 val sx =
@@ -352,7 +372,7 @@ internal object ImagePreparation {
             }
         }
 
-        val output = MutableList(profile.pixelCount) { Ink.WHITE }
+        val active = MutableList(targetWidth * targetHeight) { Ink.WHITE }
         val bayer = options.bayerSize.takeIf { reduction == Reduction.BAYER }
         val kernel =
             diffusionKernels[reduction].orEmpty().map { tap ->
@@ -394,7 +414,7 @@ internal object ImagePreparation {
                         }
                         distance
                     }
-                if (x == sourceX && y == sourceY) output[index] = ink
+                if (x == sourceX && y == sourceY) active[index] = ink
                 if (errors != null) {
                     for ((dx, dy, weight) in kernel) {
                         val nextX = x + dx * step
@@ -406,6 +426,19 @@ internal object ImagePreparation {
                         }
                     }
                 }
+            }
+        }
+        val output = MutableList(profile.pixelCount) { Ink.WHITE }
+        // Apply the persisted centering nudge inside the visible aperture. Pixels
+        // shifted past the aperture are clipped; the uncovered edge is white.
+        for (y in 0 until targetHeight) {
+            val sourceY = y - offset.y
+            if (sourceY !in 0 until targetHeight) continue
+            val destinationOffset = (y + visible.top) * profile.width + visible.left
+            val sourceOffset = sourceY * targetWidth
+            for (x in 0 until targetWidth) {
+                val sourceX = x - offset.x
+                if (sourceX in 0 until targetWidth) output[destinationOffset + x] = active[sourceOffset + sourceX]
             }
         }
         return PreparedImage(profile, output)
