@@ -9,9 +9,11 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.nfc.NfcAdapter
 import android.nfc.Tag
@@ -838,7 +840,7 @@ class MainActivity : Activity() {
                             LinearLayout(this@MainActivity).apply {
                                 orientation = LinearLayout.HORIZONTAL
                                 gravity = Gravity.CENTER
-                                setPadding(dp(8), dp(4), dp(8), dp(4))
+                                setPadding(dp(16), dp(8), dp(16), dp(8))
                             }
                         editPreviewHost = previews
                         addView(
@@ -1050,36 +1052,10 @@ class MainActivity : Activity() {
         val original = frameOriginal(ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resize, crop), profile)
         val originalBitmap = Bitmap.createBitmap(original, profile.width, profile.height, Bitmap.Config.ARGB_8888)
         val reducedBitmap = image.bitmap()
-        for ((title, bitmap) in listOf("Original" to originalBitmap, "Reduction: ${reduction.label}" to reducedBitmap)) {
-            host.addView(
-                LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(dp(4), 0, dp(4), 0)
-                    addView(
-                        TextView(this@MainActivity).apply {
-                            text = title
-                            textSize = 14f
-                            gravity = Gravity.CENTER
-                            setTextColor(getColor(R.color.body_text))
-                            maxLines = 2
-                            minHeight = dp(40)
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(40)),
-                    )
-                    addView(
-                        ImageView(this@MainActivity).apply {
-                            scaleType = ImageView.ScaleType.FIT_CENTER
-                            setBackgroundColor(getColor(R.color.gallery_tile_background))
-                            contentDescription = title
-                            setImageBitmap(bitmap)
-                        },
-                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190)),
-                    )
-                },
-                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
-            )
-        }
+        host.addView(
+            previewPair(originalBitmap, reducedBitmap, "Reduction: ${reduction.label}"),
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
     }
 
     private fun renderEditor() {
@@ -1464,7 +1440,10 @@ class MainActivity : Activity() {
         if (original == null) {
             preview(image)
         } else {
-            previewPair(original, image.bitmap(), "Reduction: ${selection.reduction?.label ?: "Default"}")
+            content.addView(
+                previewPair(original, image.bitmap(), "Reduction: ${selection.reduction?.label ?: "Default"}"),
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
         }
         val reason = keychain?.let { Transfer.blockedReason(it, image) }
         if (reason == null) {
@@ -1690,9 +1669,10 @@ class MainActivity : Activity() {
     private fun preview(image: PreparedImage) {
         content.addView(
             ImageView(this).apply {
-                contentDescription = "Image preview in the visible display area"
+                contentDescription = "Reduction preview"
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageBitmap(image.bitmap())
+                setOnClickListener { showFullscreenImage(image.bitmap(), "Reduction preview") }
             },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)),
         )
@@ -1702,7 +1682,7 @@ class MainActivity : Activity() {
         original: Bitmap,
         reduced: Bitmap,
         rightTitle: String,
-    ) {
+    ): LinearLayout {
         val row =
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1729,8 +1709,9 @@ class MainActivity : Activity() {
                         ImageView(this@MainActivity).apply {
                             scaleType = ImageView.ScaleType.FIT_CENTER
                             setBackgroundColor(getColor(R.color.gallery_tile_background))
-                            contentDescription = title
+                            contentDescription = "$title. Tap to view full screen."
                             setImageBitmap(bitmap)
+                            setOnClickListener { showFullscreenImage(bitmap, title) }
                         },
                         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230)),
                     )
@@ -1738,7 +1719,30 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
         }
-        content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        return row
+    }
+
+    private fun showFullscreenImage(
+        bitmap: Bitmap,
+        title: String,
+    ) {
+        val dialog = Dialog(this)
+        val image =
+            ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                setBackgroundColor(Color.BLACK)
+                contentDescription = "$title full screen preview. Tap to close."
+                setImageBitmap(bitmap)
+                setOnClickListener { dialog.dismiss() }
+            }
+        dialog.setContentView(
+            image,
+            WindowManager.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        dialog.show()
+        dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
     }
 
     private fun heading(text: String) {
