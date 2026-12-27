@@ -106,7 +106,8 @@ internal enum class Profile(
         PixelOrder.COLUMN_LEFT_TO_RIGHT,
         sixInkWireCodes,
         sixInkAppearance,
-        PixelBounds(8, 8, 296, 392),
+        // Visible artwork bounds of the Einky 3S frame: x=6..297, y=6..393 (292 x 388).
+        PixelBounds(6, 6, 298, 394),
     ),
 
     // OpenDisplay/epaper-dithering, bwry16_measured.json (2.9-inch GDEY029F51H).

@@ -399,10 +399,10 @@ class ImagePreparationTest {
     @Test fun composesRectangularImagesIntoTheVisibleAperture() {
         val target = Profile.EINKY_3S
         val bounds = target.visibleArea
-        assertEquals(PixelBounds(8, 8, 296, 392), bounds)
-        assertEquals(288, bounds.width)
-        assertEquals(384, bounds.height)
-        assertEquals(0.75, target.aspect, 0.0)
+        assertEquals(PixelBounds(6, 6, 298, 394), bounds)
+        assertEquals(292, bounds.width)
+        assertEquals(388, bounds.height)
+        assertEquals(292.0 / 388.0, target.aspect, 0.0)
         val red = target.argb(Ink.RED)
         val image =
             ImagePreparation.prepare(
