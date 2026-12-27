@@ -238,22 +238,18 @@ internal data class OverscanImage(
     fun rgbPixels() = IntArray(pixels.size) { profile.argb(pixels[it]) }
 
     companion object {
-        // Prepared pixels only contain image data inside the visible aperture. Extend
-        // the nearest visible edge outward through the hidden margin and bleed ring so
-        // a calibrated write window still has picture content on the newly exposed side.
+        // Bleed is deliberately white. Do not extend or mirror edge colours: the white
+        // margin is the reference used to judge centering on the physical panel.
         fun fromPrepared(image: PreparedImage): OverscanImage {
             val bleed = ImageOffset.MAX_OFFSET
             val width = image.profile.width + bleed * 2
             val height = image.profile.height + bleed * 2
-            val bounds = image.profile.visibleArea
-            val pixels =
-                MutableList(width * height) { index ->
-                    val storedX = index % width
-                    val storedY = index / width
-                    val x = (storedX - bleed).coerceIn(bounds.left, bounds.right - 1)
-                    val y = (storedY - bleed).coerceIn(bounds.top, bounds.bottom - 1)
-                    image.pixels[y * image.profile.width + x]
-                }
+            val pixels = MutableList(width * height) { Ink.WHITE }
+            for (y in 0 until image.profile.height) {
+                val sourceOffset = y * image.profile.width
+                val destinationOffset = (y + bleed) * width + bleed
+                for (x in 0 until image.profile.width) pixels[destinationOffset + x] = image.pixels[sourceOffset + x]
+            }
             return OverscanImage(image.profile, pixels)
         }
     }

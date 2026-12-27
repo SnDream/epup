@@ -390,8 +390,8 @@ class ImagePreparationTest {
         val written = overscan.frame(offset)
         assertEquals(ImageOffset.MAX_OFFSET, 10)
         assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left + 5])
-        assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left + 4])
-        assertEquals(Ink.RED, written.pixels[(bounds.top - 3) * target.width + bounds.left])
+        assertEquals(Ink.WHITE, written.pixels[(bounds.top - 3) * target.width + bounds.left + 4])
+        assertEquals(Ink.WHITE, written.pixels[(bounds.top - 3) * target.width + bounds.left])
         assertEquals(Ink.WHITE, nominal.pixels[(bounds.top - 3) * target.width + bounds.left])
         assertThrows(IllegalArgumentException::class.java) { ImageOffset(ImageOffset.MAX_OFFSET + 1, 0) }
     }

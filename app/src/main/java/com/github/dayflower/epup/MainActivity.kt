@@ -3,6 +3,7 @@ package com.github.dayflower.epup
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -671,11 +672,12 @@ class MainActivity : Activity() {
         current: Reduction?,
         onChoose: (Reduction, PreparedImage) -> Unit,
     ) {
-        var dialog: AlertDialog? = null
+        var dialog: Dialog? = null
         val root =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(6), dp(6), dp(6), dp(6))
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), dp(8), dp(4), dp(8))
             }
         for (row in variants.entries.chunked(2)) {
             val rowView = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -684,49 +686,48 @@ class MainActivity : Activity() {
                 rowView.addView(
                     LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
-                        gravity = Gravity.CENTER
-                        setPadding(dp(4), dp(4), dp(4), dp(4))
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        setPadding(dp(3), dp(2), dp(3), dp(2))
                         addView(
                             TextView(this@MainActivity).apply {
                                 text = if (chosen) "✓ ${variant.label}" else variant.label
-                                textSize = 14f
+                                textSize = 13f
                                 gravity = Gravity.CENTER
                                 setTextColor(getColor(if (chosen) R.color.gallery_tile_accent else R.color.body_text))
                                 maxLines = 1
                             },
-                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)),
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                         )
                         addView(
                             ImageView(this@MainActivity).apply {
+                                adjustViewBounds = true
                                 scaleType = ImageView.ScaleType.FIT_CENTER
                                 contentDescription = "Reduction preview: ${variant.label}"
                                 setBackgroundColor(getColor(R.color.gallery_tile_background))
                                 setImageBitmap(image.visibleBitmap())
                             },
-                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
                         )
                         setOnClickListener {
                             dialog?.dismiss()
                             onChoose(variant, image)
                         }
                     },
-                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f),
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
                 )
             }
             repeat(2 - row.size) {
                 rowView.addView(View(this), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             }
-            root.addView(rowView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            root.addView(rowView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        dialog =
-            AlertDialog
-                .Builder(this)
-                .setTitle("All reduction previews")
-                .setView(root)
-                .setNegativeButton("Close", null)
-                .create()
-        dialog.show()
+        dialog = Dialog(this)
+        dialog.setContentView(
+            ScrollView(this).apply { addView(root) },
+            WindowManager.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
         dialog.window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        dialog.show()
     }
 
     private fun selectImage(entry: GalleryEntry) {
