@@ -133,6 +133,44 @@ internal object AppText {
             "Android invalidated the NFC tag connection." to "Android 已使 NFC 标签连接失效。",
             "The NFC session ended when the app left the foreground." to "应用离开前台时 NFC 会话已结束。",
             "Photo position in the display crop" to "显示裁剪区域中的照片位置",
+            "Back" to "返回",
+            "Empty" to "空",
+            "Absent" to "无",
+            "Levels" to "色阶",
+            "Brightness" to "亮度",
+            "Saturation" to "饱和度",
+            "Zoom" to "缩放",
+            "Apply" to "应用",
+            "Language" to "语言",
+            "Done" to "完成",
+            "Default" to "默认",
+            "Cancel" to "取消",
+            "Delete" to "删除",
+            "Could not create the gallery entry." to "无法创建图库条目。",
+            "Could not decode the starter sample." to "无法解码内置样张。",
+            "Could not publish the gallery entry." to "无法发布图库条目。",
+            "Could not save the PNG." to "无法保存 PNG。",
+            "Could not stage the existing gallery entry." to "无法暂存现有图库条目。",
+            "Could not install the gallery sample." to "无法安装内置样张。",
+            "Get Config Info returned no complete status word." to "设备配置信息没有完整的状态字。",
+            "Get Config Info failed." to "读取设备配置信息失败。",
+            "Incomplete configuration TLV header." to "设备配置 TLV 头不完整。",
+            "Duplicate E0 logical color." to "E0 中存在重复的逻辑颜色。",
+            "Duplicate E0 pixel code." to "E0 中存在重复的像素码。",
+            "E0 colors are incompatible with the profile." to "E0 颜色与设备配置不兼容。",
+            "E0 is missing white." to "E0 调色板缺少白色。",
+            "Invalid E0 table length." to "E0 调色板长度无效。",
+            "Unsupported E0 header. Expected 46 E0." to "不支持的 E0 头，应为 46 E0。",
+            "The four-color E0 format has yet to be verified." to "四色 E0 格式尚未验证。",
+            "The frame must contain a whole number of bytes." to "图像帧的字节数必须为整数。",
+            "The frame must split evenly between the destination regions." to "图像帧必须能平均分配到各目标区域。",
+            "The panel width must contain a whole number of packed bytes." to "面板宽度必须能整除打包后的整字节。",
+            "The panel height must contain a whole number of packed bytes." to "面板高度必须能整除打包后的整字节。",
+            "The destination palette cannot represent the image." to "目标调色板无法表示该图像。",
+            "The saved PNG contains an unmapped color." to "已保存的 PNG 含有未映射的颜色。",
+            "The saved reduction variant is missing." to "找不到已保存的抖动方案。",
+            "The write image contains an unmapped colour." to "写入图像含有未映射的颜色。",
+            "Unexpected refresh status." to "刷新状态异常。",
         )
 
     fun tr(text: String): String {
@@ -140,7 +178,17 @@ internal object AppText {
         zh[text]?.let { return it }
         Regex("^(\\d+) selected$").matchEntire(text)?.let { return "${it.groupValues[1]} 项已选择" }
         Regex("^Reduction: (.+)$").matchEntire(text)?.let { return "抖动方案：${tr(it.groupValues[1])}" }
+        Regex("^Reduction preview: (.+)$").matchEntire(text)?.let { return "抖动预览：${tr(it.groupValues[1])}" }
+        if (text.endsWith(". Tap to view full screen.")) {
+            val title = text.removeSuffix(". Tap to view full screen.")
+            return "${tr(title)}，点按全屏查看。"
+        }
+        if (text.endsWith(" full screen preview. Tap to close.")) {
+            val title = text.removeSuffix(" full screen preview. Tap to close.")
+            return "${tr(title)} 全屏预览，点按关闭。"
+        }
         Regex("^(\\d+) levels$").matchEntire(text)?.let { return "${it.groupValues[1]} 级" }
+        Regex("^(\\d+) × (\\d+)$").matchEntire(text)?.let { return "${it.groupValues[1]} × ${it.groupValues[2]}" }
         Regex("^(\\d+) × (\\d+) pixels$").matchEntire(text)?.let { return "${it.groupValues[1]} × ${it.groupValues[2]} 像素" }
         Regex("^Compression: (.+)$").matchEntire(text)?.let { return "压缩：${tr(it.groupValues[1])}" }
         Regex("^Delete (\\d+) images from the gallery\\?$").matchEntire(text)?.let { return "从图库删除 ${it.groupValues[1]} 张图片？" }

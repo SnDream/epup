@@ -801,7 +801,7 @@ class MainActivity : Activity() {
                             ImageView(this@MainActivity).apply {
                                 adjustViewBounds = true
                                 scaleType = ImageView.ScaleType.FIT_CENTER
-                                contentDescription = "Reduction preview: ${variant.label}"
+                                contentDescription = tr("Reduction preview: ${variant.label}")
                                 setBackgroundColor(getColor(R.color.gallery_tile_background))
                                 setImageBitmap(image.bitmap())
                             },
@@ -1896,7 +1896,7 @@ class MainActivity : Activity() {
                         ImageView(this@MainActivity).apply {
                             scaleType = ImageView.ScaleType.FIT_CENTER
                             setBackgroundColor(getColor(R.color.gallery_tile_background))
-                            contentDescription = "$title. Tap to view full screen."
+                            contentDescription = tr("$title. Tap to view full screen.")
                             setImageBitmap(bitmap)
                             setOnClickListener { showFullscreenImage(bitmap, title) }
                         },
@@ -1918,7 +1918,7 @@ class MainActivity : Activity() {
             ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setBackgroundColor(Color.BLACK)
-                contentDescription = "$title full screen preview. Tap to close."
+                contentDescription = tr("$title full screen preview. Tap to close.")
                 setImageBitmap(bitmap)
                 setOnClickListener { dialog.dismiss() }
             }
