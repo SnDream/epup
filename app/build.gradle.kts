@@ -9,7 +9,8 @@ android {
     buildFeatures.buildConfig = true
 
     defaultConfig {
-        applicationId = "com.github.dayflower.epup"
+        // External application id changes; the internal Kotlin namespace stays unchanged.
+        applicationId = "com.sndream.epup3s"
         minSdk = 28
         targetSdk = 36
         versionCode = 7
