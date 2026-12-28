@@ -33,32 +33,54 @@ internal class Gallery(
             .sortedByDescending { it.savedAt }
 
     fun save(
-        images: Map<Reduction, OverscanImage>,
-        default: Reduction,
+        image: OverscanImage,
+        reduction: Reduction,
+        options: ReductionOptions,
+        adjustments: ImageAdjustments,
         original: IntArray,
-    ): GalleryEntry = saveEntry(UUID.randomUUID().toString(), images, default, original)
+    ): GalleryEntry = saveEntry(UUID.randomUUID().toString(), directory(image.profile), image, reduction, options, adjustments, original)
+
+    fun update(
+        entry: GalleryEntry,
+        image: OverscanImage,
+        reduction: Reduction,
+        options: ReductionOptions,
+        adjustments: ImageAdjustments,
+        original: IntArray,
+    ): GalleryEntry {
+        val parent = requireNotNull(entry.directory.parentFile)
+        val backup = File(parent, ".backup-${UUID.randomUUID()}")
+        check(entry.directory.renameTo(backup)) { "Could not stage the existing gallery entry." }
+        return try {
+            val updated = saveEntry(entry.directory.name, parent, image, reduction, options, adjustments, original)
+            backup.deleteRecursively()
+            updated
+        } catch (e: Throwable) {
+            if (!entry.directory.exists()) backup.renameTo(entry.directory)
+            throw e
+        }
+    }
 
     private fun saveEntry(
         id: String,
-        images: Map<Reduction, OverscanImage>,
-        default: Reduction,
+        parent: File,
+        image: OverscanImage,
+        reduction: Reduction,
+        options: ReductionOptions,
+        adjustments: ImageAdjustments,
         original: IntArray,
     ): GalleryEntry {
-        require(default in images)
-        require(images.isNotEmpty() && images.keys.all { it in Reduction.entries })
-        val profile = images.getValue(default).profile
-        require(images.values.all { it.profile == profile })
+        val profile = image.profile
         require(original.size == profile.pixelCount)
-        val parent = directory(profile)
         val staging = File(parent, ".$id")
         val target = File(parent, id)
         check(staging.mkdirs()) { "Could not create the gallery entry." }
         try {
-            for (reduction in Reduction.entries) {
-                val image = images[reduction] ?: continue
-                val name = if (reduction == default) "image.png" else "image-${reduction.name}.png"
+            fun writePng(
+                name: String,
+                bitmap: Bitmap,
+            ) {
                 File(staging, name).outputStream().use { output ->
-                    val bitmap = image.frame().bitmap()
                     try {
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the PNG." }
                     } finally {
@@ -66,27 +88,12 @@ internal class Gallery(
                     }
                     output.fd.sync()
                 }
-                File(staging, "write-${reduction.name}.png").outputStream().use { output ->
-                    val bitmap = Bitmap.createBitmap(image.rgbPixels(), image.width, image.height, Bitmap.Config.ARGB_8888)
-                    try {
-                        check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the write image." }
-                    } finally {
-                        bitmap.recycle()
-                    }
-                    output.fd.sync()
-                }
             }
-            File(staging, "original.png").outputStream().use { output ->
-                val bitmap = Bitmap.createBitmap(original, profile.width, profile.height, Bitmap.Config.ARGB_8888)
-                try {
-                    check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Could not save the original preview." }
-                } finally {
-                    bitmap.recycle()
-                }
-                output.fd.sync()
-            }
-            val colors = images.values.flatMap { it.pixels.toSet() }.toSet()
-            val properties = metadata(profile, colors, default, images.keys.toList())
+            writePng("image.png", image.frame().bitmap())
+            val writeBitmap = Bitmap.createBitmap(image.rgbPixels(), image.width, image.height, Bitmap.Config.ARGB_8888)
+            writePng("write-${reduction.name}.png", writeBitmap)
+            writePng("original.png", Bitmap.createBitmap(original, profile.width, profile.height, Bitmap.Config.ARGB_8888))
+            val properties = metadata(profile, image.pixels.toSet(), reduction, options, adjustments)
             File(staging, "image.properties").outputStream().use {
                 properties.store(it, null)
                 it.fd.sync()
@@ -118,8 +125,16 @@ internal class Gallery(
                 bitmap.getPixels(pixels, 0, profile.width, 0, 0, profile.width, profile.height)
                 val colors = profile.fallback.keys.associateBy { profile.argb(it) }
                 val image = PreparedImage.fromRgb(profile, pixels, colors)
-                val variants = Reduction.entries.associateWith { OverscanImage.fromPrepared(image) }
-                saveEntry(SAMPLE_ID, variants, Reduction.NEAREST, image.rgbPixels())
+                val sample = OverscanImage.fromPrepared(image)
+                saveEntry(
+                    SAMPLE_ID,
+                    parent,
+                    sample,
+                    Reduction.NEAREST,
+                    ReductionOptions(),
+                    ImageAdjustments(),
+                    image.rgbPixels(),
+                )
             } finally {
                 bitmap.recycle()
             }
@@ -266,6 +281,21 @@ internal class Gallery(
         }
     }
 
+    fun reductionOptions(entry: GalleryEntry): ReductionOptions {
+        val properties = properties(entry)
+        val bayer = BayerSize.entries.find { it.name == properties.getProperty("options.bayerSize") } ?: BayerSize.FOUR
+        val scan = ScanDirection.entries.find { it.name == properties.getProperty("options.scanDirection") } ?: ScanDirection.LEFT_TO_RIGHT
+        val strength = properties.getProperty("options.diffusionStrength")?.toIntOrNull()?.coerceIn(0, 100) ?: 100
+        return ReductionOptions(bayer, scan, strength)
+    }
+
+    fun adjustments(entry: GalleryEntry): ImageAdjustments {
+        val properties = properties(entry)
+
+        fun value(name: String) = properties.getProperty(name)?.toIntOrNull()?.coerceIn(-100, 100) ?: 0
+        return ImageAdjustments(value("adjustments.levels"), value("adjustments.brightness"), value("adjustments.saturation"))
+    }
+
     companion object {
         private const val SAMPLE_ID = "starter-sample"
         private val sampleLock = Any()
@@ -275,14 +305,23 @@ internal class Gallery(
         private fun metadata(
             profile: Profile,
             colors: Set<Ink>,
-            default: Reduction? = null,
-            reductions: List<Reduction> = emptyList(),
+            reduction: Reduction? = null,
+            options: ReductionOptions = ReductionOptions(),
+            adjustments: ImageAdjustments = ImageAdjustments(),
         ) = Properties().apply {
             setProperty("version", "1")
             setProperty("profile", profile.name)
             colors.forEach { setProperty("rgb.%06x".format(profile.argb(it) and 0xffffff), it.name) }
-            if (default != null) setProperty("defaultReduction", default.name)
-            if (reductions.isNotEmpty()) setProperty("variants", reductions.joinToString(",") { it.name })
+            if (reduction != null) {
+                setProperty("defaultReduction", reduction.name)
+                setProperty("variants", reduction.name)
+                setProperty("options.bayerSize", options.bayerSize.name)
+                setProperty("options.scanDirection", options.scanDirection.name)
+                setProperty("options.diffusionStrength", options.diffusionStrength.toString())
+                setProperty("adjustments.levels", adjustments.levels.toString())
+                setProperty("adjustments.brightness", adjustments.brightness.toString())
+                setProperty("adjustments.saturation", adjustments.saturation.toString())
+            }
         }
 
         fun storedColors(

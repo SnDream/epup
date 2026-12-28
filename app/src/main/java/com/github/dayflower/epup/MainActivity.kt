@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
@@ -48,6 +49,7 @@ import android.widget.TextView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
@@ -86,6 +88,13 @@ class MainActivity : Activity() {
         val original: Bitmap?,
     )
 
+    private data class ReeditData(
+        val original: Bitmap,
+        val reduction: Reduction,
+        val options: ReductionOptions,
+        val adjustments: ImageAdjustments,
+    )
+
     private val worker = Executors.newSingleThreadExecutor()
     private val thumbnails = GalleryThumbnails()
     private val ui = Handler(Looper.getMainLooper())
@@ -108,6 +117,7 @@ class MainActivity : Activity() {
     private var identificationReturn: Screen? = null
     private var source: Bitmap? = null
     private var prepared: PreparedImage? = null
+    private var editingEntry: GalleryEntry? = null
     private var crop: CropRegion? = null
     private var cropDraft: CropRegion? = null
     private var showReductionOptions = false
@@ -141,6 +151,19 @@ class MainActivity : Activity() {
     private var confirmation: AlertDialog? = null
     private var showConfirmationAgain: (() -> Unit)? = null
     private val editable get() = keychain?.palette != null
+
+    override fun attachBaseContext(newBase: Context) {
+        val tag = newBase.getSharedPreferences("uiPreferences", MODE_PRIVATE).getString("languageTag", "").orEmpty()
+        if (tag.isEmpty()) {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val locale = Locale.forLanguageTag(tag)
+        Locale.setDefault(locale)
+        val configuration = Configuration(newBase.resources.configuration)
+        configuration.setLocale(locale)
+        super.attachBaseContext(newBase.createConfigurationContext(configuration))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -479,6 +502,7 @@ class MainActivity : Activity() {
         source?.recycle()
         source = null
         prepared = null
+        editingEntry = null
         crop = null
         cropDraft = null
         resize = Resize.CROP
@@ -636,28 +660,50 @@ class MainActivity : Activity() {
         val region = crop
         val adjustmentValues = adjustments
         val default = reduction
+        val existing = editingEntry
         working = true
         saveFailed = false
-        notice = "Saving all reduction variants…"
+        notice = if (existing == null) "Saving image…" else "Updating saved image…"
         render()
         worker.execute {
             val result =
                 runCatching {
-                    val variants = renderVariants(photo, profile, palette.keys, resizeMode, options, region, adjustmentValues)
                     val pixels = IntArray(photo.width * photo.height)
                     photo.getPixels(pixels, 0, photo.width, 0, 0, photo.width, photo.height)
+                    val converted =
+                        ImagePreparation.prepareOverscan(
+                            pixels,
+                            photo.width,
+                            photo.height,
+                            profile,
+                            palette.keys,
+                            resizeMode,
+                            default,
+                            options,
+                            region,
+                            adjustmentValues,
+                        )
                     val original = ImagePreparation.previewRgb(pixels, photo.width, photo.height, profile, resizeMode, region)
-                    gallery.save(variants, default, original)
+                    if (existing == null) {
+                        gallery.save(converted, default, options, adjustmentValues, original)
+                    } else {
+                        gallery.update(existing, converted, default, options, adjustmentValues, original)
+                    }
                 }
             finishWork {
                 result
                     .onSuccess { entry ->
-                        entries = listOf(entry) + entries
+                        entries =
+                            if (existing == null) {
+                                listOf(entry) + entries
+                            } else {
+                                entries.map { if (it.directory == entry.directory) entry else it }
+                            }
                         clearEditor()
                         gridPosition = 0
                         gridOffset = 0
                         navigate(Screen.GALLERY)
-                        notice = "Image saved to gallery."
+                        notice = if (existing == null) "Image saved to gallery." else "Image updated in gallery."
                     }.onFailure {
                         saveFailed = true
                         notice = "Could not save the image. ${it.message.orEmpty()}"
@@ -1111,10 +1157,11 @@ class MainActivity : Activity() {
             if (!working) footer.addPrimary("Choose another photo", action = ::pickPhoto)
             return
         }
-        label("Resize").isAccessibilityHeading = true
+        if (editingEntry == null) label("Resize").isAccessibilityHeading = true
         val config = resources.configuration
         val optionsPerRow = if ((config.screenWidthDp - 32) / config.fontScale < 288) 2 else 4
-        for (modes in Resize.entries.chunked(optionsPerRow)) {
+        val resizeChoices = if (editingEntry == null) Resize.entries.chunked(optionsPerRow) else emptyList()
+        for (modes in resizeChoices) {
             content.addView(
                 LinearLayout(this).apply {
                     for (mode in modes) {
@@ -1500,8 +1547,40 @@ class MainActivity : Activity() {
             label(reason)
             footer.addPrimary("Read another tag", !working, ::startIdentification)
         }
-        if (gallery.reductions(selection.entry).size > 1) {
-            content.addButton("View all reductions", !working) { previewSavedReductions() }
+        content.addButton("Re-edit", !working) { reeditSelected() }
+    }
+
+    private fun reeditSelected() {
+        val selection = selected ?: return
+        val profile = keychain?.profile ?: return
+        working = true
+        notice = "Loading saved original…"
+        render()
+        worker.execute {
+            val result =
+                runCatching {
+                    val original = requireNotNull(gallery.loadOriginal(selection.entry, profile)) { "The saved original is missing." }
+                    val reduction = gallery.defaultReduction(selection.entry) ?: Reduction.NEAREST
+                    ReeditData(original, reduction, gallery.reductionOptions(selection.entry), gallery.adjustments(selection.entry))
+                }
+            finishWork {
+                result
+                    .onSuccess { data ->
+                        clearEditor()
+                        source = data.original
+                        prepared = null
+                        crop = null
+                        resize = Resize.STRETCH
+                        reduction = data.reduction
+                        reductionOptions = data.options
+                        adjustments = data.adjustments
+                        editingEntry = selection.entry
+                        selected = null
+                        notice = ""
+                        navigate(Screen.EDIT)
+                        prepareImage(requestedResize = Resize.STRETCH)
+                    }.onFailure { notice = "Could not reopen the saved image. ${it.message.orEmpty()}" }
+            }
         }
     }
 
@@ -1614,6 +1693,15 @@ class MainActivity : Activity() {
     private fun refreshKey(profile: Profile) = "refreshMillis.${profile.name}"
 
     private fun renderSettings() {
+        heading("Language")
+        val languagePreferences = getSharedPreferences("uiPreferences", MODE_PRIVATE)
+        val languageTags = listOf("", "en", "zh-CN")
+        val languageLabels = listOf("System default", "English", getString(R.string.language_chinese))
+        val currentLanguage = languagePreferences.getString("languageTag", "") ?: ""
+        choose("App language", languageLabels, languageTags.indexOf(currentLanguage).coerceAtLeast(0)) {
+            languagePreferences.edit().putString("languageTag", languageTags[it]).apply()
+            recreate()
+        }
         heading("Transfer")
         choose("Compression", LzoPolicy.entries.map { it.label }, policy.ordinal) {
             policy = LzoPolicy.entries[it]
