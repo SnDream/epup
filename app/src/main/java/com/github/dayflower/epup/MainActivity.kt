@@ -97,6 +97,8 @@ class MainActivity : Activity() {
     private var screen = Screen.IDENTIFY
     private var scan: Scan? = Scan.Identify
     private var readerEnabled = false
+    private var readerPresenceDelay: Int? = null
+    private var readerSession = -1
     private var foreground = false
 
     @Volatile private var nfcSession = 0
@@ -246,11 +248,13 @@ class MainActivity : Activity() {
     }
 
     private fun updateReader() {
-        val shouldRead = foreground && scan != null && !working && nfc?.isEnabled == true
-        if (shouldRead && !readerEnabled) {
-            val session = nfcSession
+        // Keep reader mode registered for the entire foreground session, even when no
+        // scan is pending. Otherwise Android hands the tag back to its normal dispatch
+        // and may show an unhandled-tag prompt while the app is merely showing its UI.
+        val shouldListen = foreground && nfc?.isEnabled == true
+        if (shouldListen) {
             val upload = scan as? Scan.Upload
-            val options =
+            val presenceDelay =
                 if (
                     upload
                         ?.transfer
@@ -258,30 +262,40 @@ class MainActivity : Activity() {
                         ?.profile
                         ?.isSixColor == true
                 ) {
-                    Bundle().apply {
-                        // Let the first DE request run before the platform checks tag presence.
-                        putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 5000)
-                    }
+                    // Let the first DE request run before the platform checks tag presence.
+                    5000
                 } else {
                     null
                 }
-            nfc?.enableReaderMode(
-                this,
-                { tag ->
-                    runOnUiThread {
-                        if (foreground && nfcSession == session && !working) {
-                            scan?.let { handleTag(tag, it, session) }
-                        }
+            if (!readerEnabled || readerPresenceDelay != presenceDelay || readerSession != nfcSession) {
+                if (readerEnabled) nfc?.disableReaderMode(this)
+                val session = nfcSession
+                val options =
+                    presenceDelay?.let { delay ->
+                        Bundle().apply { putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, delay) }
                     }
-                },
-                NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
-                    NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
-                options,
-            )
-            readerEnabled = true
-        } else if (!shouldRead && readerEnabled && !working) {
+                nfc?.enableReaderMode(
+                    this,
+                    { tag ->
+                        runOnUiThread {
+                            if (foreground && nfcSession == session && !working) {
+                                scan?.let { handleTag(tag, it, session) }
+                            }
+                        }
+                    },
+                    NfcAdapter.FLAG_READER_NFC_A or NfcAdapter.FLAG_READER_NFC_B or
+                        NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS,
+                    options,
+                )
+                readerEnabled = true
+                readerPresenceDelay = presenceDelay
+                readerSession = session
+            }
+        } else if (readerEnabled && !working) {
             nfc?.disableReaderMode(this)
             readerEnabled = false
+            readerPresenceDelay = null
+            readerSession = -1
         }
         if (foreground && (scan != null || (working && screen == Screen.TRANSFER))) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
