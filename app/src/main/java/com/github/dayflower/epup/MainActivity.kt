@@ -130,6 +130,8 @@ class MainActivity : Activity() {
     private lateinit var content: LinearLayout
     private lateinit var footer: LinearLayout
     private var editPreviewHost: LinearLayout? = null
+    private var editScrollView: ScrollView? = null
+    private var editScrollY = 0
     private var transferLabel: TextView? = null
     private var transferBar: ProgressBar? = null
     private var nightMode = false
@@ -457,6 +459,8 @@ class MainActivity : Activity() {
         showReductionOptions = false
         showAdjustments = false
         adjustments = ImageAdjustments()
+        editScrollView = null
+        editScrollY = 0
         saveFailed = false
     }
 
@@ -783,6 +787,8 @@ class MainActivity : Activity() {
 
     private fun render() {
         rememberGridPosition()
+        if (screen == Screen.EDIT) editScrollView?.let { editScrollY = it.scrollY }
+        editScrollView = null
         grid = null
         ui.removeCallbacks(updateRefreshBar)
         transferLabel = null
@@ -835,11 +841,17 @@ class MainActivity : Activity() {
                                 ViewGroup.LayoutParams.WRAP_CONTENT,
                             ),
                         )
-                        addView(
+                        val controls =
                             ScrollView(this@MainActivity).apply {
                                 isFillViewport = true
                                 addView(content)
-                            },
+                                setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                                    if (screen == Screen.EDIT) editScrollY = scrollY
+                                }
+                            }
+                        editScrollView = controls
+                        addView(
+                            controls,
                             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
                         )
                     }
@@ -881,6 +893,10 @@ class MainActivity : Activity() {
             Screen.TRANSFER -> renderTransfer()
         }
         if (footer.childCount > 0) outer.addView(footer)
+        if (screen == Screen.EDIT) {
+            val target = editScrollY
+            editScrollView?.post { if (screen == Screen.EDIT) editScrollView?.scrollTo(0, target) }
+        }
     }
 
     private fun topBar(): LinearLayout =
