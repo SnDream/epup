@@ -153,9 +153,8 @@ class MainActivity : Activity() {
             if (profile != null && device.palette != null) {
                 keychain = device
                 identified = device
-                entries = gallery.list(profile)
                 scan = null
-                screen = Screen.GALLERY
+                screen = Screen.IDENTIFY
             }
         }
         worker.execute {
@@ -170,15 +169,6 @@ class MainActivity : Activity() {
                 runCatching {
                     gallery.installStarterSample(profile) { resources.openRawResource(sample) }
                 }.onFailure { Log.w("epup", "Could not install the ${profile.name} gallery sample.", it) }
-            }
-            val restored = keychain?.profile
-            if (restored != null) {
-                runOnUiThread {
-                    if (!isDestroyed && screen == Screen.GALLERY && keychain?.profile == restored) {
-                        entries = gallery.list(restored)
-                        render()
-                    }
-                }
             }
         }
         render()
@@ -329,6 +319,7 @@ class MainActivity : Activity() {
                             .onSuccess { device ->
                                 identified = device
                                 notice = ""
+                                if (device.profile != null && device.palette != null) saveLastKeychain(device)
                             }.onFailure {
                                 notice = "Could not read the keychain. ${it.message.orEmpty()}"
                             }
@@ -514,6 +505,7 @@ class MainActivity : Activity() {
         uri: Uri? = null,
         requestedResize: Resize = resize,
         requestedCrop: CropRegion? = crop,
+        quiet: Boolean = false,
     ) {
         val device = keychain ?: return
         val profile = device.profile ?: return
@@ -527,7 +519,7 @@ class MainActivity : Activity() {
         val adjustmentValues = adjustments
         working = true
         saveFailed = false
-        render()
+        if (!quiet) render()
         worker.execute {
             val result =
                 runCatching {
@@ -571,19 +563,39 @@ class MainActivity : Activity() {
                         throw e
                     }
                 }
-            finishWork {
-                result
-                    .onSuccess { (bitmap, image) ->
-                        if (source !== bitmap) source?.recycle()
-                        source = bitmap
-                        crop = region
-                        resize = resizeMode
-                        prepared = image
-                        notice = ""
-                    }.onFailure {
-                        prepared = previousPreview.takeIf { uri != null || region != crop || resizeMode != resize }
-                        notice = "Could not prepare the image. ${it.message.orEmpty()}"
-                    }
+            if (quiet) {
+                ui.post {
+                    if (isDestroyed) return@post
+                    working = false
+                    result
+                        .onSuccess { (bitmap, image) ->
+                            if (source !== bitmap) source?.recycle()
+                            source = bitmap
+                            crop = region
+                            resize = resizeMode
+                            prepared = image
+                            notice = ""
+                            renderEditPreviews()
+                        }.onFailure {
+                            notice = "Could not prepare the image. ${it.message.orEmpty()}"
+                            render()
+                        }
+                }
+            } else {
+                finishWork {
+                    result
+                        .onSuccess { (bitmap, image) ->
+                            if (source !== bitmap) source?.recycle()
+                            source = bitmap
+                            crop = region
+                            resize = resizeMode
+                            prepared = image
+                            notice = ""
+                        }.onFailure {
+                            prepared = previousPreview.takeIf { uri != null || region != crop || resizeMode != resize }
+                            notice = "Could not prepare the image. ${it.message.orEmpty()}"
+                        }
+                }
             }
         }
     }
@@ -1147,7 +1159,7 @@ class MainActivity : Activity() {
         }
         choose("Reduction", Reduction.entries.map { it.label }, reduction.ordinal) {
             reduction = Reduction.entries[it]
-            prepareImage()
+            prepareImage(quiet = true)
         }
         if (reduction == Reduction.BAYER || ImagePreparation.usesErrorDiffusion(reduction)) {
             content.addButton(if (showReductionOptions) "Hide reduction options" else "Reduction options", !working) {
@@ -1192,7 +1204,7 @@ class MainActivity : Activity() {
         )
         content.addButton("Reset adjustments", adjustments != ImageAdjustments()) {
             adjustments = ImageAdjustments()
-            prepareImage()
+            prepareImage(quiet = true)
         }
     }
 
@@ -1247,7 +1259,7 @@ class MainActivity : Activity() {
         value: Int,
         range: IntRange,
         onChange: (Int) -> Unit,
-        onFinished: () -> Unit = { prepareImage() },
+        onFinished: () -> Unit = { prepareImage(quiet = true) },
     ) {
         fun format(number: Int) = if (number > 0) "+$number" else number.toString()
         val caption = label("$title: ${format(value)}")
@@ -1287,12 +1299,12 @@ class MainActivity : Activity() {
         if (reduction == Reduction.BAYER) {
             choose("Bayer matrix size", BayerSize.entries.map { it.label }, reductionOptions.bayerSize.ordinal) {
                 reductionOptions = reductionOptions.copy(bayerSize = BayerSize.entries[it])
-                prepareImage()
+                prepareImage(quiet = true)
             }
         } else {
             choose("Scan direction", ScanDirection.entries.map { it.label }, reductionOptions.scanDirection.ordinal) {
                 reductionOptions = reductionOptions.copy(scanDirection = ScanDirection.entries[it])
-                prepareImage()
+                prepareImage(quiet = true)
             }
             choose(
                 "Error diffusion strength",
@@ -1300,7 +1312,7 @@ class MainActivity : Activity() {
                 diffusionStrengths.indexOf(reductionOptions.diffusionStrength),
             ) {
                 reductionOptions = reductionOptions.copy(diffusionStrength = diffusionStrengths[it])
-                prepareImage()
+                prepareImage(quiet = true)
             }
         }
     }
