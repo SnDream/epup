@@ -789,7 +789,7 @@ class MainActivity : Activity() {
                         setPadding(dp(3), dp(2), dp(3), dp(2))
                         addView(
                             TextView(this@MainActivity).apply {
-                                text = if (chosen) "✓ ${variant.label}" else variant.label
+                                text = tr(if (chosen) "✓ ${variant.label}" else variant.label)
                                 textSize = 13f
                                 gravity = Gravity.CENTER
                                 setTextColor(getColor(if (chosen) R.color.gallery_tile_accent else R.color.body_text))
@@ -1018,7 +1018,7 @@ class MainActivity : Activity() {
                             Screen.CROP -> "Adjust photo"
                             Screen.SETTINGS -> "Settings"
                             Screen.TRANSFER -> "Transfer to keychain"
-                        }
+                        }.let(::tr)
                     textSize = 20f
                     isAccessibilityHeading = true
                     if (selection != null) accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -1167,7 +1167,7 @@ class MainActivity : Activity() {
                     for (mode in modes) {
                         addView(
                             Button(this@MainActivity).apply {
-                                text = mode.label
+                                text = tr(mode.label)
                                 isAllCaps = false
                                 isEnabled = !working
                                 isSelected = resize == mode
@@ -1309,7 +1309,7 @@ class MainActivity : Activity() {
         onFinished: () -> Unit = { prepareImage(quiet = true) },
     ) {
         fun format(number: Int) = if (number > 0) "+$number" else number.toString()
-        val caption = label("$title: ${format(value)}")
+        val caption = label("${tr(title)}: ${format(value)}")
         caption.labelFor = View.generateViewId()
         val bar =
             SeekBar(this).apply {
@@ -1328,7 +1328,7 @@ class MainActivity : Activity() {
                 ) {
                     if (!fromUser) return
                     val next = progress + range.first
-                    caption.text = "$title: ${format(next)}"
+                    caption.text = "${tr(title)}: ${format(next)}"
                     onChange(next)
                 }
 
@@ -1449,7 +1449,7 @@ class MainActivity : Activity() {
                 for ((label, action) in transforms) {
                     addView(
                         Button(this@MainActivity).apply {
-                            text = label
+                            text = tr(label)
                             isAllCaps = false
                             isEnabled = !working
                             minimumHeight = dp(48)
@@ -1603,9 +1603,9 @@ class MainActivity : Activity() {
         val dialog =
             AlertDialog
                 .Builder(this)
-                .setTitle(title)
-                .setNegativeButton(cancel, null)
-                .setPositiveButton(accept) { _, _ -> action() }
+                .setTitle(tr(title))
+                .setNegativeButton(tr(cancel), null)
+                .setPositiveButton(tr(accept)) { _, _ -> action() }
                 .create()
         confirmation = dialog
         showConfirmationAgain = { confirm(title, cancel, accept, action) }
@@ -1761,19 +1761,21 @@ class MainActivity : Activity() {
 
     private fun updateTransferStatus() {
         transferLabel?.text =
-            when (val state = uploadState) {
-                UploadState.Preparing -> "Preparing image for transfer…"
-                UploadState.Waiting -> if (nfc?.isEnabled == true) "Hold the keychain against the phone to begin." else ""
-                UploadState.Checking -> "Checking the keychain…"
-                is UploadState.Running ->
-                    when (val progress = state.progress) {
-                        is Progress.Transferring ->
-                            "Transferring image · ${progress.sent} / ${progress.total}\nKeep the phone against the keychain."
-                        is Progress.Refreshing -> "Updating the keychain display…\nKeep the phone against the keychain."
-                        is Progress.Completed -> "Display update complete."
-                    }
-                is UploadState.Failed -> state.message
-            }
+            tr(
+                when (val state = uploadState) {
+                    UploadState.Preparing -> "Preparing image for transfer…"
+                    UploadState.Waiting -> if (nfc?.isEnabled == true) "Hold the keychain against the phone to begin." else ""
+                    UploadState.Checking -> "Checking the keychain…"
+                    is UploadState.Running ->
+                        when (val progress = state.progress) {
+                            is Progress.Transferring ->
+                                "Transferring image · ${progress.sent} / ${progress.total}\nKeep the phone against the keychain."
+                            is Progress.Refreshing -> "Updating the keychain display…\nKeep the phone against the keychain."
+                            is Progress.Completed -> "Display update complete."
+                        }
+                    is UploadState.Failed -> state.message
+                },
+            )
         updateTransferBar()
     }
 
@@ -1830,7 +1832,7 @@ class MainActivity : Activity() {
             Spinner(this).apply {
                 id = android.view.View.generateViewId()
                 isEnabled = !working
-                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, options)
+                adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, options.map(::tr))
                 setSelection(current)
                 onItemSelectedListener =
                     object : android.widget.AdapterView.OnItemSelectedListener {
@@ -1881,7 +1883,7 @@ class MainActivity : Activity() {
                     setPadding(dp(4), dp(4), dp(4), dp(4))
                     addView(
                         TextView(this@MainActivity).apply {
-                            text = title
+                            text = tr(title)
                             textSize = 14f
                             gravity = Gravity.CENTER
                             setTextColor(getColor(R.color.body_text))
@@ -1942,7 +1944,7 @@ class MainActivity : Activity() {
 
     private fun text(value: String): TextView =
         TextView(this).apply {
-            text = value
+            text = tr(value)
             textSize = 16f
             setTextColor(getColor(R.color.body_text))
             setPadding(0, dp(6), 0, dp(6))
@@ -1956,7 +1958,7 @@ class MainActivity : Activity() {
     ) {
         addView(
             Button(this@MainActivity, null, if (primary) android.R.attr.buttonStyle else android.R.attr.borderlessButtonStyle).apply {
-                text = label
+                text = tr(label)
                 isEnabled = enabled
                 isAllCaps = false
                 minimumHeight = dp(48)
