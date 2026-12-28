@@ -25,6 +25,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Base64
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -145,6 +146,16 @@ class MainActivity : Activity() {
         val prefs = getPreferences(MODE_PRIVATE)
         policy = LzoPolicy.entries.firstOrNull { it.name == prefs.getString("lzoPolicy", null) }
             ?: LzoPolicy.WHEN_SMALLER
+        restoreLastKeychain()?.let { device ->
+            val profile = device.profile
+            if (profile != null && device.palette != null) {
+                keychain = device
+                identified = device
+                entries = gallery.list(profile)
+                scan = null
+                screen = Screen.GALLERY
+            }
+        }
         worker.execute {
             // Queue the samples before the first tag identification can open a gallery.
             for (profile in Profile.entries) {
@@ -157,6 +168,15 @@ class MainActivity : Activity() {
                 runCatching {
                     gallery.installStarterSample(profile) { resources.openRawResource(sample) }
                 }.onFailure { Log.w("epup", "Could not install the ${profile.name} gallery sample.", it) }
+            }
+            val restored = keychain?.profile
+            if (restored != null) {
+                runOnUiThread {
+                    if (!isDestroyed && screen == Screen.GALLERY && keychain?.profile == restored) {
+                        entries = gallery.list(restored)
+                        render()
+                    }
+                }
             }
         }
         render()
@@ -322,6 +342,7 @@ class MainActivity : Activity() {
                                                     refreshKey(action.transfer.image.profile),
                                                     progress.refreshMillis,
                                                 ).apply()
+                                            keychain?.let(::saveLastKeychain)
                                         }
                                         uploadState = UploadState.Running(progress)
                                         updateTransferStatus()
@@ -1513,6 +1534,55 @@ class MainActivity : Activity() {
                 notice = if (removed.size == targets.size) "" else "Some images could not be deleted."
             }
         }
+    }
+
+    private fun saveLastKeychain(device: Keychain) {
+        val profile = device.profile ?: return
+        val palette = device.palette ?: return
+        val tlvs =
+            device.tlvs.entries
+                .sortedBy { it.key }
+                .joinToString("\n") { (tag, value) -> "$tag:${Base64.encodeToString(value, Base64.NO_WRAP)}" }
+        val colors = palette.entries.joinToString(",") { (ink, code) -> "${ink.name}=$code" }
+        getPreferences(MODE_PRIVATE)
+            .edit()
+            .putString("lastKeychainProfile", profile.name)
+            .putString("lastKeychainCompression", device.compression.name)
+            .putString("lastKeychainTlvs", tlvs)
+            .putString("lastKeychainPalette", colors)
+            .apply()
+    }
+
+    private fun restoreLastKeychain(): Keychain? {
+        val prefs = getPreferences(MODE_PRIVATE)
+        val profile = Profile.entries.find { it.name == prefs.getString("lastKeychainProfile", null) } ?: return null
+        val compression = Compression.entries.find { it.name == prefs.getString("lastKeychainCompression", null) } ?: return null
+        val palette =
+            prefs
+                .getString("lastKeychainPalette", null)
+                ?.split(',')
+                ?.mapNotNull { entry ->
+                    val parts = entry.split('=', limit = 2)
+                    if (parts.size != 2) return@mapNotNull null
+                    val ink = Ink.entries.find { it.name == parts[0] } ?: return@mapNotNull null
+                    val code = parts[1].toIntOrNull() ?: return@mapNotNull null
+                    ink to code
+                }?.toMap()
+                ?.takeIf { it.keys == profile.fallback.keys } ?: return null
+        val tlvs =
+            prefs
+                .getString("lastKeychainTlvs", null)
+                ?.lineSequence()
+                ?.filter { it.isNotBlank() }
+                ?.mapNotNull { line ->
+                    val separator = line.indexOf(':')
+                    if (separator <= 0) return@mapNotNull null
+                    val tag = line.substring(0, separator).toIntOrNull() ?: return@mapNotNull null
+                    val encoded = line.substring(separator + 1)
+                    val value = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull() ?: return@mapNotNull null
+                    tag to value
+                }?.toMap() ?: return null
+        return Keychain(tlvs, profile, profile.label, compression, palette)
     }
 
     private fun refreshKey(profile: Profile) = "refreshMillis.${profile.name}"
