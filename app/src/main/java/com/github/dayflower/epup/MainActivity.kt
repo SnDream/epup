@@ -54,7 +54,7 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 class MainActivity : Activity() {
-    private enum class Screen { IDENTIFY, GALLERY, DETAIL, EDIT, CROP, SETTINGS, TRANSFER }
+    private enum class Screen { IDENTIFY, GALLERY, DETAIL, EDIT, CROP, SETTINGS, TRANSFER, ABOUT }
 
     private sealed interface UploadState {
         data object Preparing : UploadState
@@ -457,6 +457,7 @@ class MainActivity : Activity() {
             Screen.EDIT -> leaveEditor()
             Screen.CROP -> navigate(Screen.EDIT)
             Screen.SETTINGS -> navigate(Screen.GALLERY)
+            Screen.ABOUT -> navigate(Screen.SETTINGS)
             Screen.TRANSFER -> {
                 scan = null
                 navigate(Screen.DETAIL)
@@ -984,6 +985,7 @@ class MainActivity : Activity() {
             Screen.CROP -> renderCrop()
             Screen.SETTINGS -> renderSettings()
             Screen.TRANSFER -> renderTransfer()
+            Screen.ABOUT -> renderAbout()
         }
         if (footer.childCount > 0) outer.addView(footer)
         if (screen == Screen.EDIT) {
@@ -1018,6 +1020,7 @@ class MainActivity : Activity() {
                             Screen.CROP -> "Adjust photo"
                             Screen.SETTINGS -> "Settings"
                             Screen.TRANSFER -> "Transfer to keychain"
+                            Screen.ABOUT -> "About"
                         }.let(::tr)
                     textSize = 20f
                     isAccessibilityHeading = true
@@ -1719,6 +1722,28 @@ class MainActivity : Activity() {
                 notice = "Saved refresh estimates cleared."
                 render()
             }
+        }
+        content.addButton("About epup-3s") { navigate(Screen.ABOUT) }
+    }
+
+    private fun renderAbout() {
+        heading("About epup-3s")
+        label("Original project")
+        label("Author: dayflower")
+        label("https://github.com/dayflower/epup")
+        content.addButton("Open original project on GitHub") { openExternalLink("https://github.com/dayflower/epup") }
+        label("Modified project")
+        label("Author: SnDream")
+        label("https://github.com/SnDream/epup")
+        content.addButton("Open modified project on GitHub") { openExternalLink("https://github.com/SnDream/epup") }
+    }
+
+    private fun openExternalLink(url: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: ActivityNotFoundException) {
+            notice = "Could not open the link."
+            render()
         }
     }
 
