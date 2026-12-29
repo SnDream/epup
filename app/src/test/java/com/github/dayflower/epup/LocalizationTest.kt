@@ -21,6 +21,14 @@ class LocalizationTest {
             assertEquals("无法读取设备。该标签不支持 ISO-DEP。", tr("Could not read the keychain. The tag does not support ISO-DEP."))
             assertEquals("抖动预览：最近颜色", tr("Reduction preview: Nearest color"))
             assertEquals("图片已保存到图库。", tr("Image saved to gallery."))
+            assertEquals("读取其他设备", tr("Read another tag"))
+            assertEquals("设置", tr("Settings"))
+            assertEquals("选择图片", tr("Select images"))
+            assertEquals("更多选项", tr("More options"))
+            assertEquals("更换图片", tr("Change photo"))
+            assertEquals("重新编辑", tr("Re-edit"))
+            assertEquals("抖动方案", tr("Reduction"))
+            assertEquals("尺寸调整", tr("Resize"))
         } finally {
             Locale.setDefault(previous)
         }

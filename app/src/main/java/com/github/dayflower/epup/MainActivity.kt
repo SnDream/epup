@@ -1079,7 +1079,7 @@ class MainActivity : Activity() {
         setBackgroundResource(attrs.getResourceId(0, 0))
         attrs.recycle()
         setImageResource(icon)
-        contentDescription = description
+        contentDescription = tr(description)
         isEnabled = enabled
         alpha = if (enabled) 1f else 0.38f
         setOnClickListener { action(it) }
@@ -1088,7 +1088,7 @@ class MainActivity : Activity() {
     private fun overflow(vararg actions: Pair<String, () -> Unit>) =
         barButton(R.drawable.ic_more, "More options") { anchor ->
             PopupMenu(this, anchor).apply {
-                actions.forEachIndexed { index, (title, _) -> menu.add(0, index, index, title) }
+                actions.forEachIndexed { index, (title, _) -> menu.add(0, index, index, tr(title)) }
                 setOnMenuItemClickListener {
                     actions[it.itemId].second()
                     true
@@ -1320,7 +1320,7 @@ class MainActivity : Activity() {
                 max = range.last - range.first
                 progress = value - range.first
                 minimumHeight = dp(48)
-                contentDescription = title
+                contentDescription = tr(title)
             }
         bar.setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
@@ -1881,7 +1881,7 @@ class MainActivity : Activity() {
     private fun preview(image: PreparedImage) {
         content.addView(
             ImageView(this).apply {
-                contentDescription = "Reduction preview"
+                contentDescription = tr("Reduction preview")
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setImageBitmap(image.bitmap())
                 setOnClickListener { showFullscreenImage(image.bitmap(), "Reduction preview") }
